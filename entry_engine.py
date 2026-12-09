@@ -176,7 +176,7 @@ def _empty_result(m1_row, status, reason, min_score) -> Dict[str, Any]:
         "max_score": MAX_SCORE,
         "entry_reference_price": None,
         "entry_time": None,
-        "entry_distance_check": status,
+        "entry_distance_check": reason,
         "reasons": [reason],
         "buy_reasons": [],
         "sell_reasons": [],
@@ -184,4 +184,4 @@ def _empty_result(m1_row, status, reason, min_score) -> Dict[str, Any]:
         "timeframes_used": [],
         "execution_ready": False,
         "note": reason,
-    }
+            }
