@@ -1,16 +1,14 @@
-"""Scalping Entry Engine for AYMAN EURUSD (M5 Mean Reversion)."""
+"""Scalping Entry Engine for AYMAN EURUSD (Overlap Session Only)."""
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, Iterable, Optional
 
-# الحد الأدنى للنقاط المطلوبة للدخول (من أصل 10)
 DEFAULT_MIN_SCORE = 8
 MAX_SCORE = 10
 
 
 def _last_row(rows: Iterable[Dict[str, Any]], timeframe: str) -> Dict[str, Any]:
-    """استرجاع آخر شمعة مغلقة."""
     if rows is None:
         raise ValueError(f"{timeframe} rows are required")
     try:
@@ -28,7 +26,6 @@ def _last_row(rows: Iterable[Dict[str, Any]], timeframe: str) -> Dict[str, Any]:
 
 
 def _number(row: Dict[str, Any], key: str) -> Optional[float]:
-    """تحويل القيمة إلى رقم بأمان."""
     value = row.get(key)
     if value is None:
         return None
@@ -39,13 +36,13 @@ def _number(row: Dict[str, Any], key: str) -> Optional[float]:
     return result if result == result and abs(result) != float("inf") else None
 
 
-def _is_valid_session(time_str: str) -> bool:
-    """فلترة الجلسات: التداول فقط في لندن ونيويورك (7:00 إلى 16:00 بتوقيت UTC)."""
+def _is_golden_session(time_str: str) -> bool:
+    """فلترة صارمة: التداول فقط في تداخل لندن ونيويورك (12:00 - 16:00 UTC)."""
     if not time_str or "T" not in time_str:
         return False
     try:
         hour = int(time_str.split("T")[1][:2])
-        return 7 <= hour <= 16
+        return 12 <= hour <= 16
     except Exception:
         return False
 
@@ -60,7 +57,6 @@ def evaluate_entry(
     min_score: int = DEFAULT_MIN_SCORE,
     max_entry_distance_atr: float = 0.50,
 ) -> Dict[str, Any]:
-    """تقييم الدخول بناءً على استراتيجية السكالبينج (الاتجاه + التشبع + الارتداد)."""
     
     rows = {
         "M1": _last_row(m1_rows, "M1"),
@@ -79,21 +75,31 @@ def evaluate_entry(
             reasons[direction].append(f"+{points}: {label}")
             evidence[label] = direction
 
-    # 1) فلترة الجلسة الزمنية (Session Filter)
+    # 1) فلترة الجلسة الزمنية (تداخل لندن ونيويورك فقط)
     time_str = m1.get("time", m1.get("timestamp_utc", ""))
-    if not _is_valid_session(time_str):
-        return _empty_result("WAIT", "OUTSIDE_TRADING_SESSION", min_score)
+    if not _is_golden_session(time_str):
+        return _empty_result("WAIT", "OUTSIDE_GOLDEN_SESSION", min_score)
 
-    # 2) فلترة التكاليف (Cost/Spread Filter)
+    # 2) فلترة التكاليف
     atr_m1 = _number(m1, "atr_14")
     if not atr_m1 or atr_m1 <= 0:
         return _empty_result("WAIT", "MISSING_ATR", min_score)
-    
-    # نطلب أن يكون الهدف (2 * ATR) أكبر من 3 نقاط (0.0003) لتغطية السبريد والانزلاق
-    if (atr_m1 * 2.0) < 0.0003:  
+    if (atr_m1 * 2.0) < 0.0003:
         return _empty_result("WAIT", "SPREAD_TOO_HIGH_FOR_ATR", min_score)
 
-    # 3) فلتر الاتجاه العام (H1 Trend Filter - EMA 200)
+    # 3) فلترة حجم شمعة M5 (منع الدخول في شموع الأخبار الضخمة)
+    m5_high = _number(m5, "high")
+    m5_low = _number(m5, "low")
+    m5_open = _number(m5, "open")
+    m5_close = _number(m5, "close")
+    
+    if m5_high and m5_low and atr_m1:
+        m5_range = m5_high - m5_low
+        # إذا كانت شمعة M5 أكبر من 3 أضعاف ATR، فهي شمعة أخبار خطيرة، نتجنبها
+        if m5_range > (atr_m1 * 3.0):
+            return _empty_result("WAIT", "NEWS_CANDLE_TOO_BIG", min_score)
+
+    # 4) فلتر الاتجاه العام (H1 Trend)
     h1_close = _number(h1, "close")
     h1_ema200 = _number(h1, "ema_200")
     
@@ -101,17 +107,15 @@ def evaluate_entry(
     if h1_close and h1_ema200:
         if h1_close > h1_ema200:
             h1_trend = "BUY"
-            award(4, "BUY", "H1 Trend Bullish (Above EMA 200)")
+            award(4, "BUY", "H1 Trend Bullish")
         elif h1_close < h1_ema200:
             h1_trend = "SELL"
-            award(4, "SELL", "H1 Trend Bearish (Below EMA 200)")
+            award(4, "SELL", "H1 Trend Bearish")
 
     if not h1_trend:
         return _empty_result("WAIT", "H1_TREND_UNDEFINED", min_score)
 
-    # 4) التشبع والارتداد (M5 RSI + Bollinger Bands)
-    m5_close = _number(m5, "close")
-    m5_open = _number(m5, "open")
+    # 5) التشبع والارتداد (M5 RSI + BB) - نعيدها لـ 25/75 للصرامة
     m5_rsi = _number(m5, "rsi_14")
     m5_bb_upper = _number(m5, "bb_upper")
     m5_bb_lower = _number(m5, "bb_lower")
@@ -120,27 +124,23 @@ def evaluate_entry(
     is_overbought = False
 
     if m5_close and m5_rsi and m5_bb_upper and m5_bb_lower:
-        # شراء: السعر عند الحد السفلي للبولينجر + RSI أقل من 30
-        if m5_close <= m5_bb_lower and m5_rsi <= 30:
-            award(4, "BUY", f"M5 Oversold (RSI={m5_rsi:.1f}, Below BB Lower)")
+        if m5_close <= m5_bb_lower and m5_rsi <= 25:
+            award(4, "BUY", f"M5 Deep Oversold (RSI={m5_rsi:.1f})")
             is_oversold = True
-        
-        # بيع: السعر عند الحد العلوي للبولينجر + RSI أكبر من 70
-        elif m5_close >= m5_bb_upper and m5_rsi >= 70:
-            award(4, "SELL", f"M5 Overbought (RSI={m5_rsi:.1f}, Above BB Upper)")
+        elif m5_close >= m5_bb_upper and m5_rsi >= 75:
+            award(4, "SELL", f"M5 Deep Overbought (RSI={m5_rsi:.1f})")
             is_overbought = True
 
-    # 5) شمعة التأكيد الإجبارية على M5 (M5 Candle Momentum)
+    # 6) شمعة التأكيد الإجبارية
     if m5_open and m5_close:
         if is_oversold and m5_close > m5_open and h1_trend == "BUY":
             award(2, "BUY", "M5 Bullish Reversal Candle")
         elif is_overbought and m5_close < m5_open and h1_trend == "SELL":
             award(2, "SELL", "M5 Bearish Reversal Candle")
 
-    # --- اتخاذ القرار النهائي ---
+    # --- اتخاذ القرار ---
     buy_score, sell_score = scores["BUY"], scores["SELL"]
     
-    # التحقق من وجود شمعة التأكيد (لضمان عدم الدخول عشوائياً)
     has_buy_reversal = any("Bullish Reversal" in r for r in reasons["BUY"])
     has_sell_reversal = any("Bearish Reversal" in r for r in reasons["SELL"])
 
@@ -170,12 +170,11 @@ def evaluate_entry(
         "evidence": evidence,
         "timeframes_used": ["H1", "M5", "M1"],
         "execution_ready": False,
-        "note": "Scalping signal generated. Awaiting Risk Manager for SL/TP.",
+        "note": "Golden Session Scalping signal generated.",
     }
 
 
 def _empty_result(status: str, reason: str, min_score: int) -> Dict[str, Any]:
-    """إرجاع نتيجة فارغة (WAIT) مع سبب الرفض."""
     return {
         "signal": "WAIT",
         "buy_score": 0,
