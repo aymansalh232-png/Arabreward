@@ -1,4 +1,4 @@
-"""Backtest Engine for AYMAN EURUSD Scalping (Detailed Analytics)."""
+"""Backtest Engine for AYMAN EURUSD Scalping (Risk 3%)."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ from strategy import StrategyPipeline, StrategyOptions
 DEFAULT_SPREAD_PIPS = 1.2
 DEFAULT_SLIPPAGE_PIPS = 0.2
 PIP_SIZE = 0.0001
-RISK_PER_TRADE_PCT = 0.01
+RISK_PER_TRADE_PCT = 0.03  # 3% مخاطرة لكل صفقة
 MIN_LOT = 0.01
 MAX_LOT = 1.0
 
@@ -62,7 +62,6 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     peak_balance = 100.0
     balance = 100.0
     
-    # إحصائيات تفصيلية
     stats = {
         "session": defaultdict(lambda: {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0}),
         "side": defaultdict(lambda: {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0}),
@@ -75,7 +74,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     spread = spread_pips * PIP_SIZE
     slippage = slippage_pips * PIP_SIZE
 
-    print(f"Running simulation... (Spread: {spread_pips} pips, Risk: 1%)")
+    print(f"Running simulation... (Spread: {spread_pips} pips, Risk: {RISK_PER_TRADE_PCT*100}%)")
     
     for i in range(pipeline.m1_count):
         m1_row = pipeline._tf["M1"].rows[i]
@@ -91,11 +90,11 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
             if side == "BUY":
                 entry_price = m1_row["open"] + spread + slippage
                 sl = entry_price - sl_dist
-                tp = entry_price + (atr * 2.0)
+                tp = entry_price + (atr * 2.5)  # الهدف 2.5 ضعف الوقف
             else:
                 entry_price = m1_row["open"] - slippage
                 sl = entry_price + sl_dist
-                tp = entry_price - (atr * 2.0)
+                tp = entry_price - (atr * 2.5)
                 
             position = Position(side, entry_price, sl, tp, current_time, lot_size)
             pending_signal = None
@@ -135,7 +134,6 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                     
                 stats["exit_reason"][position.exit_reason] += 1
                 
-                # حفظ الإحصائيات حسب الجلسة
                 dt_obj = datetime.fromisoformat(position.entry_time.replace("Z", "+00:00"))
                 session = get_session(dt_obj.hour)
                 s = stats["session"][session]
@@ -144,14 +142,12 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                 else: s["gl"] += abs(pnl)
                 s["pnl"] += pnl
                 
-                # حسب اتجاه الصفقة
                 side_stat = stats["side"][position.side]
                 side_stat["n"] += 1
                 if is_win: side_stat["w"] += 1; side_stat["gp"] += pnl
                 else: side_stat["gl"] += abs(pnl)
                 side_stat["pnl"] += pnl
                 
-                # حسب الشهر
                 month_str = dt_obj.strftime("%Y-%m")
                 m = stats["month"][month_str]
                 m["n"] += 1
@@ -173,12 +169,11 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                     "atr": pipeline._tf["M1"].rows[i].get("atr_14", 0.0005)
                 }
 
-    # --- طباعة التقرير ---
     win_rate = (wins / total_trades * 100) if total_trades > 0 else 0
     profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else float('inf')
     
     print("\n" + "="*75)
-    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Risk: 1%)")
+    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Risk: {RISK_PER_TRADE_PCT*100}%)")
     print("="*75)
     print(f"  Trades: {total_trades}   wins: {wins}   losses: {losses}")
     print(f"  Win rate: {win_rate:.2f}%")
