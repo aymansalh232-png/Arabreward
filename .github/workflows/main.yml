@@ -1,9 +1,7 @@
 name: EURUSD Scalping Backtest
 
 on:
-  # يسمح لك بتشغيله يدوياً من واجهة GitHub بضغطة زر
   workflow_dispatch:
-  # أو يعمل تلقائياً عند كل تعديل ترفعه على الفرع الرئيسي
   push:
     branches:
       - main
@@ -25,17 +23,28 @@ jobs:
       - name: 3. Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          # إذا كان لديك ملف requirements.txt سيتم تثبيت المكتبات منه
+          # تثبيت مكتبات cTrader والـ Twisted
+          pip install twisted ctrader-open-api
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
-      - name: 4. Run Scalping Backtest
-        # ملاحظة هامة: تأكد أن اسم المجلد الذي يحتوي على ملفات CSV هو "data" 
-        # أو قم بتغيير كلمة data إلى المسار الصحيح (مثلاً . إذا كانت الملفات في الجذر)
+      - name: 4. Download Historical Data from cTrader
+        # هنا نمرر المفاتيح السرية التي ستضعها في إعدادات GitHub (Secrets)
+        env:
+          CTRADER_CLIENT_ID: ${{ secrets.CTRADER_CLIENT_ID }}
+          CTRADER_CLIENT_SECRET: ${{ secrets.CTRADER_CLIENT_SECRET }}
+          CTRADER_ACCESS_TOKEN: ${{ secrets.CTRADER_ACCESS_TOKEN }}
+          CTRADER_ACCOUNT_ID: ${{ secrets.CTRADER_ACCOUNT_ID }}
+          ENVIRONMENT: "demo" # أو live حسب حسابك
         run: |
-          python backtest.py --data-dir data --spread 1.2 --slippage 0.2
-          
-      - name: 5. Save Backtest Report (Optional)
-        # هذا الخيار يقوم بحفظ النتائج كملف يمكنك تحميله من GitHub
+          python data_feed.py
+
+      - name: 5. Run Scalping Backtest
+        # هام: تأكد من مسار المجلد الذي يحفظ فيه data_feed البيانات
+        # إذا كان RAW_DIR في config.py يساوي "data/raw"، فاستخدم data/raw
+        run: |
+          python backtest.py --data-dir data/raw --spread 1.2 --slippage 0.2
+
+      - name: 6. Save Backtest Report
         uses: actions/upload-artifact@v4
         if: always()
         with:
