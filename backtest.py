@@ -1,4 +1,4 @@
-"""Backtest Engine for AYMAN EURUSD Scalping (Risk 3%)."""
+"""Backtest Engine for AYMAN EURUSD Scalping (Fixed Lot 0.1)."""
 from __future__ import annotations
 
 import argparse
@@ -12,9 +12,7 @@ from strategy import StrategyPipeline, StrategyOptions
 DEFAULT_SPREAD_PIPS = 1.2
 DEFAULT_SLIPPAGE_PIPS = 0.2
 PIP_SIZE = 0.0001
-RISK_PER_TRADE_PCT = 0.03  # 3% مخاطرة لكل صفقة
-MIN_LOT = 0.01
-MAX_LOT = 1.0
+FIXED_LOT_SIZE = 0.1  # لوت ثابت
 
 class Position:
     def __init__(self, side, entry_price, sl, tp, entry_time, lot_size):
@@ -36,10 +34,8 @@ def calculate_pnl(side, entry_price, exit_price, lot_size):
         return (entry_price - exit_price) * multiplier
 
 def calculate_lot_size(balance, sl_distance):
-    if sl_distance <= 0 or balance <= 0: return MIN_LOT
-    risk_amount = balance * RISK_PER_TRADE_PCT
-    lot = round(risk_amount / (sl_distance * 100000), 2)
-    return max(MIN_LOT, min(lot, MAX_LOT))
+    """لوت ثابت 0.1 بغض النظر عن الرصيد أو وقف الخسارة."""
+    return FIXED_LOT_SIZE
 
 def get_session(hour):
     if 0 <= hour < 7: return "ASIA"
@@ -74,7 +70,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     spread = spread_pips * PIP_SIZE
     slippage = slippage_pips * PIP_SIZE
 
-    print(f"Running simulation... (Spread: {spread_pips} pips, Risk: {RISK_PER_TRADE_PCT*100}%)")
+    print(f"Running simulation... (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
     
     for i in range(pipeline.m1_count):
         m1_row = pipeline._tf["M1"].rows[i]
@@ -85,12 +81,12 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
             side = pending_signal["signal"]
             atr = pending_signal["atr"]
             sl_dist = atr * 1.0
-            lot_size = calculate_lot_size(balance, sl_dist)
+            lot_size = calculate_lot_size(balance, sl_dist) # سترجع 0.1 دائماً
             
             if side == "BUY":
                 entry_price = m1_row["open"] + spread + slippage
                 sl = entry_price - sl_dist
-                tp = entry_price + (atr * 2.5)  # الهدف 2.5 ضعف الوقف
+                tp = entry_price + (atr * 2.5)
             else:
                 entry_price = m1_row["open"] - slippage
                 sl = entry_price + sl_dist
@@ -118,7 +114,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
             if not position.exit_reason:
                 entry_dt = datetime.fromisoformat(position.entry_time.replace("Z", "+00:00"))
                 curr_dt = datetime.fromisoformat(current_time.replace("Z", "+00:00"))
-                if curr_dt - entry_dt >= timedelta(hours=4):
+                if curr_dt - entry_dt >= timedelta(hours=2):
                     position.exit_price = close
                     position.exit_reason = "TIME_EXIT"
                     
@@ -161,6 +157,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                     
                 position = None
 
+        # نوقف التداول إذا وصل الرصيد إلى 10 دولارات أو أقل (حماية من الرصيد السالب)
         if not position and not pending_signal and balance > 10:
             res = pipeline.evaluate_m1_index(i)
             if res["evaluated"] and res["signal"] in ("BUY", "SELL"):
@@ -173,7 +170,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else float('inf')
     
     print("\n" + "="*75)
-    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Risk: {RISK_PER_TRADE_PCT*100}%)")
+    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
     print("="*75)
     print(f"  Trades: {total_trades}   wins: {wins}   losses: {losses}")
     print(f"  Win rate: {win_rate:.2f}%")
