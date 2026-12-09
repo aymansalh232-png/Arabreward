@@ -39,8 +39,7 @@ jobs:
           python data_feed.py
 
       - name: 5. Run Scalping Backtest
-        # هام: تأكد من مسار المجلد الذي يحفظ فيه data_feed البيانات
-        # إذا كان RAW_DIR في config.py يساوي "data/raw"، فاستخدم data/raw
+        # تم تعديل المسار هنا ليكون data/raw
         run: |
           python backtest.py --data-dir data/raw --spread 1.2 --slippage 0.2
 
