@@ -30,6 +30,11 @@ jobs:
       DATA_WORKFLOW_NAME: "AYMAN EURUSD - 2Y Historical Data"
       DATA_ARTIFACT_PATTERN: "AYMAN-EURUSD-HISTORICAL-*"
       PYTHONUNBUFFERED: "1"
+      # Time split of the two years of data (UTC). Only the In-Sample part is
+      # run here. The Out-of-Sample part (2025-12-08 -> 2026-12-08) stays sealed
+      # until the strategy rules are frozen; never tune on it.
+      IN_SAMPLE_START: "2024-12-08T00:00:00Z"
+      IN_SAMPLE_END: "2025-12-08T00:00:00Z"
 
     steps:
       - name: Checkout repository
@@ -46,7 +51,7 @@ jobs:
           missing=0
           for f in config.py validate_data.py strategy_config.py indicators.py \
                    market_structure.py ict_analysis.py risk_manager.py \
-                   entry_engine.py strategy.py; do
+                   entry_engine.py strategy.py backtest.py; do
             if [ ! -f "$f" ]; then
               echo "::error::Missing project file: $f"
               missing=1
@@ -159,6 +164,21 @@ jobs:
 
       - name: Strategy pipeline on restored real data (last 5 M1 candles)
         run: python strategy.py --data-dir data/raw --last 5
+
+      - name: Backtest self-tests (synthetic data)
+        run: python backtest.py --self-test
+
+      # In-Sample only, three cost scenarios. Slippage 0.2 pip per side is a
+      # conservative placeholder, commission is 0 (no-commission account).
+      - name: Backtest on restored data (In-Sample only)
+        run: |
+          set -euo pipefail
+          mkdir -p data/reports/backtest
+          python backtest.py --data-dir data/raw \
+            --spread-pips 1.2 2.3 3.0 \
+            --slippage-pips 0.2 --commission 0 \
+            --start "$IN_SAMPLE_START" --end "$IN_SAMPLE_END" \
+            --output-dir data/reports/backtest
 
       - name: Upload test reports
         if: always()
