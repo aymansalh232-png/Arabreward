@@ -51,7 +51,7 @@ jobs:
           missing=0
           for f in config.py validate_data.py strategy_config.py indicators.py \
                    market_structure.py ict_analysis.py risk_manager.py \
-                   entry_engine.py strategy.py backtest.py; do
+                   entry_engine.py strategy.py backtest.py performance_report.py; do
             if [ ! -f "$f" ]; then
               echo "::error::Missing project file: $f"
               missing=1
@@ -179,6 +179,16 @@ jobs:
             --slippage-pips 0.2 --commission 0 \
             --start "$IN_SAMPLE_START" --end "$IN_SAMPLE_END" \
             --output-dir data/reports/backtest
+
+      - name: Performance report self-tests (synthetic data)
+        run: python performance_report.py --self-test
+
+      - name: Performance report on the In-Sample backtest
+        run: |
+          set -euo pipefail
+          python performance_report.py \
+            --input-dir data/reports/backtest \
+            --output-dir data/reports/performance
 
       - name: Upload test reports
         if: always()
