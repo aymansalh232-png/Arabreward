@@ -124,7 +124,6 @@ def _atr_wilder(highs: list[float], lows: list[float], closes: list[float], peri
 
 
 def _bollinger_bands(closes: list[float], period: int = 20, num_std: float = 2.0) -> tuple[list[float | None], list[float | None], list[float | None]]:
-    """حساب البولينجر باند (SMA + 2 Standard Deviations)"""
     upper = [None] * len(closes)
     middle = [None] * len(closes)
     lower = [None] * len(closes)
@@ -153,7 +152,6 @@ def calculate_indicators(
     rsi_period: int = 14,
     atr_period: int = 14,
 ) -> list[dict[str, Any]]:
-    """Return copied rows with EMA, RSI, ATR, and Bollinger Bands columns added."""
     rows = [dict(row) for row in source_rows]
     if not rows:
         return []
