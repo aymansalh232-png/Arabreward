@@ -684,7 +684,7 @@ def run_self_tests() -> None:
     assert len(market_breaks(pipeline)) >= 2, "synthetic data should contain weekend gaps"
     assert crossings(trades, market_breaks(pipeline)) == 0, "a trade was carried across a market break"
     assert all(t["holding_minutes"] <= config.max_holding_minutes + 1 for t in trades)
-    assert stats["rejected"].get("TOO_CLOSE_TO_SESSION_END", 0) > 0
+    assert stats["rejected"].get("OUTSIDE_TRADING_SESSION", 0) > 0
     # Control: on a dataset where an unprotected run DOES carry trades over the weekend
     # (seed 1), the protected run must not. This proves the check can detect the problem.
     control = StrategyPipeline(_synthetic_candles(weeks=3, seed=1), options)
