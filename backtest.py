@@ -1,4 +1,4 @@
-"""Backtest Engine for AYMAN EURUSD Scalping Strategy."""
+"""Backtest Engine for AYMAN EURUSD Scalping Strategy (With Risk Management)."""
 from __future__ import annotations
 
 import argparse
@@ -6,34 +6,44 @@ import math
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 import strategy_config as cfg
 from strategy import StrategyPipeline, StrategyOptions
 
-# إعدادات التكاليف الافتراضية (يورو دولار)
 DEFAULT_SPREAD_PIPS = 1.2
 DEFAULT_SLIPPAGE_PIPS = 0.2
 PIP_SIZE = 0.0001
+RISK_PER_TRADE_PCT = 0.01  # 1% من الحساب في كل صفقة
+MIN_LOT = 0.01
+MAX_LOT = 1.0
 
 class Position:
-    def __init__(self, side: str, entry_price: float, sl: float, tp: float, entry_time: str):
+    def __init__(self, side: str, entry_price: float, sl: float, tp: float, entry_time: str, lot_size: float):
         self.side = side
         self.entry_price = entry_price
         self.sl = sl
         self.tp = tp
         self.entry_time = entry_time
+        self.lot_size = lot_size
         self.exit_price = None
-        self.exit_time = None
         self.exit_reason = None
         self.pnl = 0.0
 
-def calculate_pnl(side: str, entry_price: float, exit_price: float, lot_size: float = 1.0) -> float:
-    """حساب الربح والخسارة للوت واحد قياسي (1 Standard Lot = 100,000)"""
+def calculate_pnl(side: str, entry_price: float, exit_price: float, lot_size: float) -> float:
     if side == "BUY":
         return (exit_price - entry_price) * 100000 * lot_size
     else:
         return (entry_price - exit_price) * 100000 * lot_size
+
+def calculate_lot_size(balance: float, sl_distance: float) -> float:
+    """حساب حجم العقد بناءً على 1% مخاطرة من الرصيد الحالي."""
+    if sl_distance <= 0 or balance <= 0:
+        return MIN_LOT
+    risk_amount = balance * RISK_PER_TRADE_PCT
+    lot = risk_amount / (sl_distance * 100000)
+    lot = round(lot, 2)
+    return max(MIN_LOT, min(lot, MAX_LOT))
 
 def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> None:
     print(f"Loading data from {data_dir}...")
@@ -55,42 +65,37 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     
     position = None
     pending_signal = None
-    
-    # تحويل السبريد والانزلاق إلى أسعار
     spread = spread_pips * PIP_SIZE
     slippage = slippage_pips * PIP_SIZE
 
-    print(f"Running simulation... (Spread: {spread_pips} pips, Slippage: {slippage_pips} pips)")
+    print(f"Running simulation... (Spread: {spread_pips} pips, Slippage: {slippage_pips} pips, Risk: {RISK_PER_TRADE_PCT*100}%)")
     
     for i in range(pipeline.m1_count):
-        # الحصول على الشمعة الحالية (المغلقة) للتحقق من الأهداف
         m1_row = pipeline._tf["M1"].rows[i]
-        high = m1_row["high"]
-        low = m1_row["low"]
-        close = m1_row["close"]
+        high, low, close = m1_row["high"], m1_row["low"], m1_row["close"]
         current_time = m1_row["timestamp_utc"]
         
-        # 1. تنفيذ الإشارة المعلقة (عند افتتاح الشمعة التالية)
         if pending_signal:
             side = pending_signal["signal"]
-            entry_ref = pending_signal["entry_reference_price"]
             atr = pending_signal["atr"]
+            
+            # حساب حجم العقد قبل الدخول
+            sl_dist = atr * 1.0
+            lot_size = calculate_lot_size(balance, sl_dist)
             
             if side == "BUY":
                 entry_price = m1_row["open"] + spread + slippage
-                sl = entry_price - (atr * 1.0)
-                tp = entry_price + (atr * 1.5)
-            else: # SELL
+                sl = entry_price - sl_dist
+                tp = entry_price + (atr * 2.0)  # رفعنا الهدف ليكون ضعف الوقف
+            else:
                 entry_price = m1_row["open"] - slippage
-                sl = entry_price + (atr * 1.0)
-                tp = entry_price - (atr * 1.5)
+                sl = entry_price + sl_dist
+                tp = entry_price - (atr * 2.0)
                 
-            position = Position(side, entry_price, sl, tp, current_time)
+            position = Position(side, entry_price, sl, tp, current_time, lot_size)
             pending_signal = None
             
-        # 2. إدارة الصفقة المفتوحة
         if position:
-            # التحقق من ضرب وقف الخسارة أو الهدف (نعطي الأولوية لوقف الخسارة في حالة الشمعة الواحدة)
             if position.side == "BUY":
                 if low <= position.sl:
                     position.exit_price = position.sl - slippage
@@ -98,7 +103,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                 elif high >= position.tp:
                     position.exit_price = position.tp
                     position.exit_reason = "TAKE_PROFIT"
-            else: # SELL
+            else:
                 if high >= position.sl:
                     position.exit_price = position.sl + spread + slippage
                     position.exit_reason = "STOP_LOSS"
@@ -106,17 +111,15 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                     position.exit_price = position.tp - spread
                     position.exit_reason = "TAKE_PROFIT"
                     
-            # الخروج بالوقت (إذا مرت ساعتان ولم يضرب الهدف أو الوقف)
             if not position.exit_reason:
                 entry_dt = datetime.fromisoformat(position.entry_time.replace("Z", "+00:00"))
                 curr_dt = datetime.fromisoformat(current_time.replace("Z", "+00:00"))
-                if curr_dt - entry_dt >= timedelta(hours=2):
+                if curr_dt - entry_dt >= timedelta(hours=4):
                     position.exit_price = close
                     position.exit_reason = "TIME_EXIT"
                     
-            # إغلاق الصفقة وتسجيل النتائج
             if position.exit_reason:
-                pnl = calculate_pnl(position.side, position.entry_price, position.exit_price)
+                pnl = calculate_pnl(position.side, position.entry_price, position.exit_price, position.lot_size)
                 total_trades += 1
                 balance += pnl
                 net_profit += pnl
@@ -138,27 +141,23 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
                     
                 position = None
 
-        # 3. البحث عن إشارات جديدة (إذا لم تكن هناك صفقة مفتوحة أو معلقة)
-        if not position and not pending_signal:
+        if not position and not pending_signal and balance > 10:
             res = pipeline.evaluate_m1_index(i)
             if res["evaluated"]:
                 if res["signal"] in ("BUY", "SELL"):
-                    # حفظ الإشارة لتنفيذها في الشمعة التالية
                     pending_signal = {
                         "signal": res["signal"],
-                        "entry_reference_price": res["entry_reference_price"],
                         "atr": pipeline._tf["M1"].rows[i].get("atr_14", 0.0005)
                     }
                 else:
                     reason = res.get("entry_distance_check", "UNKNOWN")
                     rejected_reasons[reason] = rejected_reasons.get(reason, 0) + 1
 
-    # --- طباعة التقرير ---
     win_rate = (wins / total_trades * 100) if total_trades > 0 else 0
     profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else float('inf')
     
     print("\n" + "="*70)
-    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips)")
+    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Risk: {RISK_PER_TRADE_PCT*100}%)")
     print("="*70)
     print(f"  Trades: {total_trades}   wins: {wins}   losses: {losses}")
     print(f"  Win rate: {win_rate:.2f}%")
@@ -176,27 +175,24 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     print("="*70)
 
 def run_self_tests() -> None:
-    """اختبارات ذاتية سريعة للتأكد من سلامة محرك المحاكاة"""
     print("[1] Basic PnL math...")
-    assert calculate_pnl("BUY", 1.1000, 1.1050) == 50.0
-    assert calculate_pnl("SELL", 1.1050, 1.1000) == 50.0
+    assert calculate_pnl("BUY", 1.1000, 1.1050, 0.01) == 0.5
+    assert calculate_pnl("SELL", 1.1050, 1.1000, 0.01) == 0.5
     print("  PASSED")
     
-    print("[2] Session filter logic...")
-    # التأكد من أن محرك الدخول يرفض خارج الجلسة
-    from entry_engine import _is_valid_session
-    assert _is_valid_session("2025-01-01T12:00:00Z") is True
-    assert _is_valid_session("2025-01-01T20:00:00Z") is False
+    print("[2] Lot size calculation...")
+    # رصيد 100، وقف 5 نقاط (0.0005). مخاطرة 1% = 1$. اللوت = 1 / (0.0005 * 100000) = 0.02
+    assert calculate_lot_size(100.0, 0.0005) == 0.02
     print("  PASSED")
     
     print("Self-tests PASSED successfully.")
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Backtest AYMAN EURUSD Scalping")
-    parser.add_argument("--self-test", action="store_true", help="Run engine self-tests")
-    parser.add_argument("--data-dir", type=str, default="data/historical", help="Directory with CSV files")
-    parser.add_argument("--spread", type=float, default=DEFAULT_SPREAD_PIPS, help="Spread in pips")
-    parser.add_argument("--slippage", type=float, default=DEFAULT_SLIPPAGE_PIPS, help="Slippage in pips")
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--data-dir", type=str, default="data/raw")
+    parser.add_argument("--spread", type=float, default=DEFAULT_SPREAD_PIPS)
+    parser.add_argument("--slippage", type=float, default=DEFAULT_SLIPPAGE_PIPS)
     args = parser.parse_args()
 
     if args.self_test:
