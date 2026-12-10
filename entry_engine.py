@@ -1,4 +1,4 @@
-"""Scalping Entry Engine for AYMAN EURUSD."""
+"""Scalping Entry Engine for AYMAN EURUSD & GBPUSD."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -6,7 +6,6 @@ from typing import Any, Dict, Iterable, Optional
 
 DEFAULT_MIN_SCORE = 8
 MAX_SCORE = 10
-
 
 def _last_row(rows: Iterable[Dict[str, Any]], timeframe: str) -> Dict[str, Any]:
     if rows is None:
@@ -24,7 +23,6 @@ def _last_row(rows: Iterable[Dict[str, Any]], timeframe: str) -> Dict[str, Any]:
         raise ValueError(f"{timeframe} last candle is not closed")
     return row
 
-
 def _number(row: Dict[str, Any], key: str) -> Optional[float]:
     value = row.get(key)
     if value is None:
@@ -35,9 +33,7 @@ def _number(row: Dict[str, Any], key: str) -> Optional[float]:
         return None
     return result if result == result and abs(result) != float("inf") else None
 
-
 def _is_golden_session(time_str: str) -> bool:
-    """فلترة صارمة: التداول فقط في تداخل لندن ونيويورك (12:00 - 15:59 UTC)."""
     if not time_str or "T" not in time_str:
         return False
     try:
@@ -45,7 +41,6 @@ def _is_golden_session(time_str: str) -> bool:
         return 12 <= hour <= 15
     except Exception:
         return False
-
 
 def evaluate_entry(
     *,
@@ -75,19 +70,16 @@ def evaluate_entry(
             reasons[direction].append(f"+{points}: {label}")
             evidence[label] = direction
 
-    # 1) فلترة الجلسة الزمنية
     time_str = m1.get("time", m1.get("timestamp_utc", ""))
     if not _is_golden_session(time_str):
         return _empty_result("WAIT", "OUTSIDE_GOLDEN_SESSION", min_score)
 
-    # 2) فلترة التكاليف
     atr_m1 = _number(m1, "atr_14")
     if not atr_m1 or atr_m1 <= 0:
         return _empty_result("WAIT", "MISSING_ATR", min_score)
     if (atr_m1 * 2.5) < 0.0003: 
         return _empty_result("WAIT", "SPREAD_TOO_HIGH_FOR_ATR", min_score)
 
-    # 3) فلترة شمعة الأخبار
     m5_high = _number(m5, "high")
     m5_low = _number(m5, "low")
     if m5_high and m5_low and atr_m1:
@@ -95,7 +87,6 @@ def evaluate_entry(
         if m5_range > (atr_m1 * 3.0):
             return _empty_result("WAIT", "NEWS_CANDLE_TOO_BIG", min_score)
 
-    # 4) فلتر الاتجاه العام
     h1_close = _number(h1, "close")
     h1_ema200 = _number(h1, "ema_200")
     
@@ -111,7 +102,6 @@ def evaluate_entry(
     if not h1_trend:
         return _empty_result("WAIT", "H1_TREND_UNDEFINED", min_score)
 
-    # 5) التشبع والارتداد (RSI 30/70)
     m5_close = _number(m5, "close")
     m5_open = _number(m5, "open")
     m5_rsi = _number(m5, "rsi_14")
@@ -129,7 +119,6 @@ def evaluate_entry(
             award(4, "SELL", f"M5 Overbought (RSI={m5_rsi:.1f})")
             is_overbought = True
 
-    # 6) شمعة التأكيد الإجبارية
     if m5_open and m5_close:
         if is_oversold and m5_close > m5_open and h1_trend == "BUY":
             award(2, "BUY", "M5 Bullish Reversal Candle")
