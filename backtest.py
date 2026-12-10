@@ -1,4 +1,4 @@
-"""Backtest Engine for AYMAN EURUSD Scalping (Fixed Lot 0.1)."""
+"""Backtest Engine for AYMAN EURUSD + GBPUSD Scalping (Fixed Lot 0.1)."""
 from __future__ import annotations
 
 import argparse
@@ -12,10 +12,12 @@ from strategy import StrategyPipeline, StrategyOptions
 DEFAULT_SPREAD_PIPS = 1.2
 DEFAULT_SLIPPAGE_PIPS = 0.2
 PIP_SIZE = 0.0001
-FIXED_LOT_SIZE = 0.1  # لوت ثابت
+FIXED_LOT_SIZE = 0.1
+SYMBOLS = ["EURUSD", "GBPUSD"]
 
 class Position:
-    def __init__(self, side, entry_price, sl, tp, entry_time, lot_size):
+    def __init__(self, symbol, side, entry_price, sl, tp, entry_time, lot_size):
+        self.symbol = symbol
         self.side = side
         self.entry_price = entry_price
         self.sl = sl
@@ -33,149 +35,148 @@ def calculate_pnl(side, entry_price, exit_price, lot_size):
     else:
         return (entry_price - exit_price) * multiplier
 
-def calculate_lot_size(balance, sl_distance):
-    """لوت ثابت 0.1 بغض النظر عن الرصيد أو وقف الخسارة."""
-    return FIXED_LOT_SIZE
-
 def get_session(hour):
     if 0 <= hour < 7: return "ASIA"
     elif 7 <= hour < 12: return "LONDON"
     elif 12 <= hour < 16: return "LONDON_NY_OVERLAP"
     else: return "NEW_YORK"
 
+def process_pair(pipeline, symbol, m1_index, balance, active_positions, pending_signals, stats, spread, slippage):
+    if m1_index >= pipeline.m1_count:
+        return balance
+        
+    m1_row = pipeline._tf["M1"].rows[m1_index]
+    high, low, close = m1_row["high"], m1_row["low"], m1_row["close"]
+    current_time = m1_row["timestamp_utc"]
+    
+    if symbol in pending_signals:
+        sig = pending_signals[symbol]
+        side = sig["signal"]
+        atr = sig["atr"]
+        sl_dist = atr * 1.0
+        
+        if side == "BUY":
+            entry_price = m1_row["open"] + spread + slippage
+            sl = entry_price - sl_dist
+            tp = entry_price + (atr * 2.5)
+        else:
+            entry_price = m1_row["open"] - slippage
+            sl = entry_price + sl_dist
+            tp = entry_price - (atr * 2.5)
+            
+        active_positions[symbol] = Position(symbol, side, entry_price, sl, tp, current_time, FIXED_LOT_SIZE)
+        del pending_signals[symbol]
+        
+    if symbol in active_positions:
+        pos = active_positions[symbol]
+        
+        if pos.side == "BUY":
+            if low <= pos.sl:
+                pos.exit_price = pos.sl - slippage
+                pos.exit_reason = "STOP_LOSS"
+            elif high >= pos.tp:
+                pos.exit_price = pos.tp
+                pos.exit_reason = "TAKE_PROFIT"
+        else:
+            if high >= pos.sl:
+                pos.exit_price = pos.sl + spread + slippage
+                pos.exit_reason = "STOP_LOSS"
+            elif low <= pos.tp:
+                pos.exit_price = pos.tp - spread
+                pos.exit_reason = "TAKE_PROFIT"
+                
+        if not pos.exit_reason:
+            entry_dt = datetime.fromisoformat(pos.entry_time.replace("Z", "+00:00"))
+            curr_dt = datetime.fromisoformat(current_time.replace("Z", "+00:00"))
+            if curr_dt - entry_dt >= timedelta(hours=2):
+                pos.exit_price = close
+                pos.exit_reason = "TIME_EXIT"
+                
+        if pos.exit_reason:
+            pnl = calculate_pnl(pos.side, pos.entry_price, pos.exit_price, pos.lot_size)
+            balance += pnl
+            
+            is_win = pnl > 0
+            dt_obj = datetime.fromisoformat(pos.entry_time.replace("Z", "+00:00"))
+            session = get_session(dt_obj.hour)
+            month_str = dt_obj.strftime("%Y-%m")
+            
+            for key, val in [("session", session), ("side", pos.side), ("month", month_str)]:
+                d = stats[key][val]
+                d["n"] += 1
+                if is_win: d["w"] += 1; d["gp"] += pnl
+                else: d["gl"] += abs(pnl)
+                d["pnl"] += pnl
+                
+            stats["exit_reason"][pos.exit_reason] += 1
+            stats["total"]["n"] += 1
+            if is_win: stats["total"]["w"] += 1; stats["total"]["gp"] += pnl
+            else: stats["total"]["gl"] += abs(pnl)
+            stats["total"]["pnl"] += pnl
+            
+            del active_positions[symbol]
+
+    if symbol not in active_positions and symbol not in pending_signals and balance > 10:
+        res = pipeline.evaluate_m1_index(m1_index)
+        if res["evaluated"] and res["signal"] in ("BUY", "SELL"):
+            pending_signals[symbol] = {
+                "signal": res["signal"],
+                "atr": pipeline._tf["M1"].rows[m1_index].get("atr_14", 0.0005)
+            }
+            
+    return balance
+
 def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> None:
     print(f"Loading data from {data_dir}...")
     options = StrategyOptions(min_score=8)
-    pipeline = StrategyPipeline.from_csv_directory(data_dir, options)
     
-    total_trades = 0
-    wins = 0
-    losses = 0
-    net_profit = 0.0
-    gross_profit = 0.0
-    gross_loss = 0.0
-    max_drawdown = 0.0
-    peak_balance = 100.0
+    pipelines = {}
+    for sym in SYMBOLS:
+        print(f"Loading {sym}...")
+        pipelines[sym] = StrategyPipeline.from_csv_directory(data_dir, options, symbol=sym)
+    
     balance = 100.0
+    peak_balance = 100.0
+    max_drawdown = 0.0
     
     stats = {
+        "total": {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0},
         "session": defaultdict(lambda: {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0}),
         "side": defaultdict(lambda: {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0}),
         "month": defaultdict(lambda: {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0}),
         "exit_reason": defaultdict(int)
     }
     
-    position = None
-    pending_signal = None
+    active_positions = {}
+    pending_signals = {}
     spread = spread_pips * PIP_SIZE
     slippage = slippage_pips * PIP_SIZE
 
-    print(f"Running simulation... (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
+    print(f"Running multi-pair simulation... (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
     
-    for i in range(pipeline.m1_count):
-        m1_row = pipeline._tf["M1"].rows[i]
-        high, low, close = m1_row["high"], m1_row["low"], m1_row["close"]
-        current_time = m1_row["timestamp_utc"]
-        
-        if pending_signal:
-            side = pending_signal["signal"]
-            atr = pending_signal["atr"]
-            sl_dist = atr * 1.0
-            lot_size = calculate_lot_size(balance, sl_dist) # سترجع 0.1 دائماً
+    max_iterations = min(p.m1_count for p in pipelines.values())
+    
+    for i in range(max_iterations):
+        for sym in SYMBOLS:
+            balance = process_pair(
+                pipelines[sym], sym, i, balance, 
+                active_positions, pending_signals, stats, spread, slippage
+            )
             
-            if side == "BUY":
-                entry_price = m1_row["open"] + spread + slippage
-                sl = entry_price - sl_dist
-                tp = entry_price + (atr * 2.5)
-            else:
-                entry_price = m1_row["open"] - slippage
-                sl = entry_price + sl_dist
-                tp = entry_price - (atr * 2.5)
-                
-            position = Position(side, entry_price, sl, tp, current_time, lot_size)
-            pending_signal = None
-            
-        if position:
-            if position.side == "BUY":
-                if low <= position.sl:
-                    position.exit_price = position.sl - slippage
-                    position.exit_reason = "STOP_LOSS"
-                elif high >= position.tp:
-                    position.exit_price = position.tp
-                    position.exit_reason = "TAKE_PROFIT"
-            else:
-                if high >= position.sl:
-                    position.exit_price = position.sl + spread + slippage
-                    position.exit_reason = "STOP_LOSS"
-                elif low <= position.tp:
-                    position.exit_price = position.tp - spread
-                    position.exit_reason = "TAKE_PROFIT"
-                    
-            if not position.exit_reason:
-                entry_dt = datetime.fromisoformat(position.entry_time.replace("Z", "+00:00"))
-                curr_dt = datetime.fromisoformat(current_time.replace("Z", "+00:00"))
-                if curr_dt - entry_dt >= timedelta(hours=2):
-                    position.exit_price = close
-                    position.exit_reason = "TIME_EXIT"
-                    
-            if position.exit_reason:
-                pnl = calculate_pnl(position.side, position.entry_price, position.exit_price, position.lot_size)
-                total_trades += 1
-                balance += pnl
-                net_profit += pnl
-                
-                is_win = pnl > 0
-                if is_win: wins += 1; gross_profit += pnl
-                else: losses += 1; gross_loss += abs(pnl)
-                    
-                stats["exit_reason"][position.exit_reason] += 1
-                
-                dt_obj = datetime.fromisoformat(position.entry_time.replace("Z", "+00:00"))
-                session = get_session(dt_obj.hour)
-                s = stats["session"][session]
-                s["n"] += 1
-                if is_win: s["w"] += 1; s["gp"] += pnl
-                else: s["gl"] += abs(pnl)
-                s["pnl"] += pnl
-                
-                side_stat = stats["side"][position.side]
-                side_stat["n"] += 1
-                if is_win: side_stat["w"] += 1; side_stat["gp"] += pnl
-                else: side_stat["gl"] += abs(pnl)
-                side_stat["pnl"] += pnl
-                
-                month_str = dt_obj.strftime("%Y-%m")
-                m = stats["month"][month_str]
-                m["n"] += 1
-                if is_win: m["w"] += 1; m["gp"] += pnl
-                else: m["gl"] += abs(pnl)
-                m["pnl"] += pnl
-                
-                if balance > peak_balance: peak_balance = balance
-                dd = peak_balance - balance
-                if dd > max_drawdown: max_drawdown = dd
-                    
-                position = None
+        if balance > peak_balance: peak_balance = balance
+        dd = peak_balance - balance
+        if dd > max_drawdown: max_drawdown = dd
 
-        # نوقف التداول إذا وصل الرصيد إلى 10 دولارات أو أقل (حماية من الرصيد السالب)
-        if not position and not pending_signal and balance > 10:
-            res = pipeline.evaluate_m1_index(i)
-            if res["evaluated"] and res["signal"] in ("BUY", "SELL"):
-                pending_signal = {
-                    "signal": res["signal"],
-                    "atr": pipeline._tf["M1"].rows[i].get("atr_14", 0.0005)
-                }
-
-    win_rate = (wins / total_trades * 100) if total_trades > 0 else 0
-    profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else float('inf')
+    win_rate = (stats["total"]["w"] / stats["total"]["n"] * 100) if stats["total"]["n"] > 0 else 0
+    pf = (stats["total"]["gp"] / stats["total"]["gl"]) if stats["total"]["gl"] > 0 else float('inf')
     
     print("\n" + "="*75)
-    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
+    print(f"BACKTEST RESULTS (2 PAIRS - Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
     print("="*75)
-    print(f"  Trades: {total_trades}   wins: {wins}   losses: {losses}")
+    print(f"  Trades: {stats['total']['n']}   wins: {stats['total']['w']}   losses: {stats['total']['n'] - stats['total']['w']}")
     print(f"  Win rate: {win_rate:.2f}%")
-    print(f"  Net profit: ${net_profit:.2f}   gross profit: ${gross_profit:.2f}   gross loss: ${gross_loss:.2f}")
-    print(f"  Profit factor: {profit_factor:.4f}")
+    print(f"  Net profit: ${stats['total']['pnl']:.2f}   gross profit: ${stats['total']['gp']:.2f}   gross loss: ${stats['total']['gl']:.2f}")
+    print(f"  Profit factor: {pf:.4f}")
     print(f"  Balance: $100.00 -> ${balance:.2f} ({(balance-100):+.2f}%)")
     print(f"  Max drawdown: ${max_drawdown:.2f}")
     
@@ -183,14 +184,14 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     for ses, d in sorted(stats["session"].items()):
         if d["n"] > 0:
             wr = (d["w"]/d["n"])*100
-            pf = d["gp"]/d["gl"] if d["gl"]>0 else 99.9
-            print(f"    {ses:20s} n={d['n']:<4} win%={wr:.1f}   net=${d['pnl']:.2f}   PF={pf:.2f}")
+            pf_s = d["gp"]/d["gl"] if d["gl"]>0 else 99.9
+            print(f"    {ses:20s} n={d['n']:<4} win%={wr:.1f}   net=${d['pnl']:.2f}   PF={pf_s:.2f}")
             
     print("\n  By side:")
     for sd, d in stats["side"].items():
         wr = (d["w"]/d["n"])*100
-        pf = d["gp"]/d["gl"] if d["gl"]>0 else 99.9
-        print(f"    {sd:20s} n={d['n']:<4} win%={wr:.1f}   net=${d['pnl']:.2f}   PF={pf:.2f}")
+        pf_s = d["gp"]/d["gl"] if d["gl"]>0 else 99.9
+        print(f"    {sd:20s} n={d['n']:<4} win%={wr:.1f}   net=${d['pnl']:.2f}   PF={pf_s:.2f}")
         
     print("\n  By exit reason:")
     for reason, count in stats["exit_reason"].items():
@@ -199,8 +200,8 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     print("\n  By month:")
     for m, d in sorted(stats["month"].items()):
         wr = (d["w"]/d["n"])*100
-        pf = d["gp"]/d["gl"] if d["gl"]>0 else 99.9
-        print(f"    {m:20s} n={d['n']:<4} win%={wr:.1f}   net=${d['pnl']:.2f}   PF={pf:.2f}")
+        pf_s = d["gp"]/d["gl"] if d["gl"]>0 else 99.9
+        print(f"    {m:20s} n={d['n']:<4} win%={wr:.1f}   net=${d['pnl']:.2f}   PF={pf_s:.2f}")
     print("="*75)
 
 def main() -> int:
