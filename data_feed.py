@@ -229,7 +229,7 @@ class CTraderHistoricalDownloader:
                 f"{similar}. Set CTRADER_SYMBOL_NAME to the exact broker symbol."
             )
             return
-               if len(matches) != 1:
+       if len(matches) != 1:
             names = [getattr(symbol, "symbolName", "") for symbol in matches]
             self.fail(f"Ambiguous symbol match: {names}")
             return
