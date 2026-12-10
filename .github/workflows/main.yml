@@ -1,4 +1,4 @@
-name: EURUSD Scalping Backtest
+name: EURUSD & GBPUSD Backtests
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
       - master
 
 jobs:
-  run-backtest:
+  run-backtests:
     runs-on: ubuntu-latest
 
     steps:
@@ -37,17 +37,27 @@ jobs:
         run: |
           python data_feed.py
 
-      - name: 5. Run Backtest
+      - name: 5. Download GBPUSD Data
+        env:
+          CTRADER_CLIENT_ID: ${{ secrets.CTRADER_CLIENT_ID }}
+          CTRADER_CLIENT_SECRET: ${{ secrets.CTRADER_CLIENT_SECRET }}
+          CTRADER_ACCESS_TOKEN: ${{ secrets.CTRADER_ACCESS_TOKEN }}
+          CTRADER_ACCOUNT_ID: ${{ secrets.CTRADER_ACCOUNT_ID }}
+          CTRADER_SYMBOL_NAME: "GBPUSD"
+          ENVIRONMENT: "demo"
         run: |
+          python data_feed.py
+
+      - name: 6. EURUSD Scalping Backtest
+        run: |
+          echo "=========================================="
+          echo "=== EURUSD SCALPING STRATEGY ==="
+          echo "=========================================="
           python backtest.py --data-dir data/raw --spread 1.2 --slippage 0.2
 
-      - name: 6. Save Backtest Report
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: backtest-results
-          path: |
-            data/reports/performance/*.csv
-            data/reports/performance/*.json
-            data/reports/performance/*.txt
-          if-no-files-found: ignore
+      - name: 7. GBPUSD Asian Breakout Backtest
+        run: |
+          echo "=========================================="
+          echo "=== GBPUSD ASIAN BREAKOUT STRATEGY ==="
+          echo "=========================================="
+          python backtest_gbpusd.py --data-dir data/raw --spread 1.5 --slippage 0.2
