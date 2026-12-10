@@ -1,4 +1,4 @@
-name: EURUSD & GBPUSD Scalping Backtest
+name: EURUSD Scalping Backtest
 
 on:
   workflow_dispatch:
@@ -37,18 +37,7 @@ jobs:
         run: |
           python data_feed.py
 
-      - name: 4.5. Download GBPUSD Data
-        env:
-          CTRADER_CLIENT_ID: ${{ secrets.CTRADER_CLIENT_ID }}
-          CTRADER_CLIENT_SECRET: ${{ secrets.CTRADER_CLIENT_SECRET }}
-          CTRADER_ACCESS_TOKEN: ${{ secrets.CTRADER_ACCESS_TOKEN }}
-          CTRADER_ACCOUNT_ID: ${{ secrets.CTRADER_ACCOUNT_ID }}
-          CTRADER_SYMBOL_NAME: "GBPUSD"
-          ENVIRONMENT: "demo"
-        run: |
-          python data_feed.py
-
-      - name: 5. Run Multi-Pair Backtest
+      - name: 5. Run Backtest
         run: |
           python backtest.py --data-dir data/raw --spread 1.2 --slippage 0.2
 
