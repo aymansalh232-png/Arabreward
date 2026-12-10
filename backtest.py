@@ -1,4 +1,4 @@
-"""Backtest Engine for AYMAN EURUSD + GBPUSD Scalping (Fixed Lot 0.1)."""
+"""Backtest Engine for AYMAN EURUSD Scalping (Fixed Lot 0.1)."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ DEFAULT_SPREAD_PIPS = 1.2
 DEFAULT_SLIPPAGE_PIPS = 0.2
 PIP_SIZE = 0.0001
 FIXED_LOT_SIZE = 0.1
-SYMBOLS = ["EURUSD", "GBPUSD"]
+SYMBOLS = ["EURUSD"]  # رجعنا إلى اليورو فقط
 
 class Position:
     def __init__(self, symbol, side, entry_price, sl, tp, entry_time, lot_size):
@@ -49,6 +49,7 @@ def process_pair(pipeline, symbol, m1_index, balance, active_positions, pending_
     high, low, close = m1_row["high"], m1_row["low"], m1_row["close"]
     current_time = m1_row["timestamp_utc"]
     
+    # 1. تنفيذ الإشارة المعلقة
     if symbol in pending_signals:
         sig = pending_signals[symbol]
         side = sig["signal"]
@@ -67,6 +68,7 @@ def process_pair(pipeline, symbol, m1_index, balance, active_positions, pending_
         active_positions[symbol] = Position(symbol, side, entry_price, sl, tp, current_time, FIXED_LOT_SIZE)
         del pending_signals[symbol]
         
+    # 2. إدارة الصفقة المفتوحة
     if symbol in active_positions:
         pos = active_positions[symbol]
         
@@ -116,6 +118,7 @@ def process_pair(pipeline, symbol, m1_index, balance, active_positions, pending_
             
             del active_positions[symbol]
 
+    # 3. البحث عن إشارة جديدة
     if symbol not in active_positions and symbol not in pending_signals and balance > 10:
         res = pipeline.evaluate_m1_index(m1_index)
         if res["evaluated"] and res["signal"] in ("BUY", "SELL"):
@@ -152,7 +155,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     spread = spread_pips * PIP_SIZE
     slippage = slippage_pips * PIP_SIZE
 
-    print(f"Running multi-pair simulation... (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
+    print(f"Running simulation... (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
     
     max_iterations = min(p.m1_count for p in pipelines.values())
     
@@ -171,7 +174,7 @@ def run_backtest(data_dir: Path, spread_pips: float, slippage_pips: float) -> No
     pf = (stats["total"]["gp"] / stats["total"]["gl"]) if stats["total"]["gl"] > 0 else float('inf')
     
     print("\n" + "="*75)
-    print(f"BACKTEST RESULTS (2 PAIRS - Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
+    print(f"BACKTEST RESULTS (Spread: {spread_pips} pips, Fixed Lot: {FIXED_LOT_SIZE})")
     print("="*75)
     print(f"  Trades: {stats['total']['n']}   wins: {stats['total']['w']}   losses: {stats['total']['n'] - stats['total']['w']}")
     print(f"  Win rate: {win_rate:.2f}%")
