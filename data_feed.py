@@ -1,9 +1,5 @@
 """
-AYMAN EUR/USD historical data downloader.
-
-Downloads M1, M5, M15, H1 and H4 candles from cTrader Open API.
-Requests are serialized, chunked, retried, and written incrementally to gzip CSV.
-The manifest is updated after every completed batch so GitHub Actions can resume.
+AYMAN Historical data downloader (Multi-Symbol Support).
 """
 from __future__ import annotations
 
@@ -59,7 +55,7 @@ class CTraderHistoricalDownloader:
         self.seen_timestamps = {tf: set() for tf in TIMEFRAMES}
         self.previous_manifest: dict[str, Any] = {}
         self.manifest: dict[str, Any] = {
-            "project": "AYMAN EURUSD HISTORICAL DATA",
+            "project": "AYMAN HISTORICAL DATA",
             "source": "cTrader Open API",
             "symbol_requested": self.symbol_name,
             "environment": self.settings.environment,
@@ -79,7 +75,7 @@ class CTraderHistoricalDownloader:
             if self.settings.environment == "live"
             else EndPoints.PROTOBUF_DEMO_HOST
         )
-        self.log(f"Connecting to cTrader ({self.settings.environment.upper()})...")
+        self.log(f"Connecting to cTrader ({self.settings.environment.upper()}) for {self.symbol_name}...")
         self.client = Client(host, EndPoints.PROTOBUF_PORT, TcpProtocol)
         self.client.setConnectedCallback(self.on_connected)
         self.client.setDisconnectedCallback(self.on_disconnected)
@@ -203,7 +199,7 @@ class CTraderHistoricalDownloader:
             return
 
     def read_previous_manifest(self) -> dict[str, Any]:
-        path = RAW_DIR / "manifest.json"
+        path = RAW_DIR / f"manifest_{self.symbol_name}.json"
         if not path.exists():
             return {}
         try:
@@ -233,8 +229,7 @@ class CTraderHistoricalDownloader:
                 f"{similar}. Set CTRADER_SYMBOL_NAME to the exact broker symbol."
             )
             return
-
-        if len(matches) != 1:
+               if len(matches) != 1:
             names = [getattr(symbol, "symbolName", "") for symbol in matches]
             self.fail(f"Ambiguous symbol match: {names}")
             return
@@ -278,11 +273,11 @@ class CTraderHistoricalDownloader:
 
     def prepare_tasks(self) -> None:
         RAW_DIR.mkdir(parents=True, exist_ok=True)
-        manifest_path = RAW_DIR / "manifest.json"
+        manifest_path = RAW_DIR / f"manifest_{self.symbol_name}.json"
 
         if self.settings.reset_data:
             self.log("RESET_DATA=true: deleting previous candle files and manifest.")
-            for path in RAW_DIR.glob("EURUSD_*.csv.gz"):
+            for path in RAW_DIR.glob(f"{self.symbol_name}_*.csv.gz"):
                 path.unlink()
             if manifest_path.exists():
                 manifest_path.unlink()
@@ -290,8 +285,7 @@ class CTraderHistoricalDownloader:
         else:
             self.previous_manifest = self.previous_manifest or self.read_previous_manifest()
 
-            # CSV files without a manifest cannot be safely resumed.
-            csv_files = list(RAW_DIR.glob("EURUSD_*.csv.gz"))
+            csv_files = list(RAW_DIR.glob(f"{self.symbol_name}_*.csv.gz"))
             if csv_files and not self.previous_manifest:
                 self.log("Cached CSV files have no valid manifest; removing them safely.")
                 for path in csv_files:
@@ -319,7 +313,7 @@ class CTraderHistoricalDownloader:
                     "Cached manifest settings differ; clearing cached candles "
                     "and starting a new consistent date window."
                 )
-                for path in RAW_DIR.glob("EURUSD_*.csv.gz"):
+                for path in RAW_DIR.glob(f"{self.symbol_name}_*.csv.gz"):
                     path.unlink()
             end = datetime.now(timezone.utc)
             start = end - timedelta(days=365.25 * self.settings.history_years)
@@ -349,7 +343,7 @@ class CTraderHistoricalDownloader:
         ]
 
         self.manifest.update({
-            "project": "AYMAN EURUSD HISTORICAL DATA",
+            "project": "AYMAN HISTORICAL DATA",
             "source": "cTrader Open API",
             "symbol_requested": self.settings.symbol_name,
             "symbol_name": self.symbol_name,
@@ -372,7 +366,7 @@ class CTraderHistoricalDownloader:
 
     def _load_existing_rows(self) -> None:
         for timeframe in TIMEFRAMES:
-            path = RAW_DIR / f"EURUSD_{timeframe}.csv.gz"
+            path = RAW_DIR / f"{self.symbol_name}_{timeframe}.csv.gz"
             if not path.exists():
                 continue
             try:
@@ -423,7 +417,6 @@ class CTraderHistoricalDownloader:
 
         timeframe, range_start, range_end = self.current_task
 
-        # If the API signals truncation, split the interval and fetch both halves.
         if bool(getattr(response, "hasMore", False)):
             if range_end - range_start <= 60_000:
                 self.fail(
@@ -501,7 +494,7 @@ class CTraderHistoricalDownloader:
     def append_rows(self, timeframe: str, rows: list[dict]) -> None:
         if not rows:
             return
-        path = RAW_DIR / f"EURUSD_{timeframe}.csv.gz"
+        path = RAW_DIR / f"{self.symbol_name}_{timeframe}.csv.gz"
         needs_header = not path.exists() or path.stat().st_size == 0
         with gzip.open(path, "at", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
@@ -548,8 +541,8 @@ class CTraderHistoricalDownloader:
     def write_manifest(self) -> None:
         RAW_DIR.mkdir(parents=True, exist_ok=True)
         self.manifest["last_updated_utc"] = datetime.now(timezone.utc).isoformat()
-        temporary = RAW_DIR / "manifest.json.tmp"
-        destination = RAW_DIR / "manifest.json"
+        temporary = RAW_DIR / f"manifest_{self.symbol_name}.json.tmp"
+        destination = RAW_DIR / f"manifest_{self.symbol_name}.json"
         temporary.write_text(
             json.dumps(self.manifest, indent=2, sort_keys=True),
             encoding="utf-8",
@@ -568,10 +561,10 @@ class CTraderHistoricalDownloader:
         self.write_manifest()
 
         self.log("==============================================")
-        self.log("DOWNLOAD COMPLETED")
+        self.log(f"DOWNLOAD COMPLETED for {self.symbol_name}")
         for timeframe, count in self.rows_written.items():
             self.log(f"{timeframe}: {count:,} candles")
-        self.log(f"Manifest: {RAW_DIR / 'manifest.json'}")
+        self.log(f"Manifest: {RAW_DIR / f'manifest_{self.symbol_name}.json'}")
         self.stop_reactor(0)
 
     def fail(self, message: str) -> None:
@@ -623,4 +616,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main())     
