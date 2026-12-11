@@ -37,8 +37,8 @@ jobs:
             --data-dir data/raw \
             --spread 1.2 \
             --slippage 0.2 \
-            --models aggressive,normal \
-            --out-dir .
+            --models aggressive,normal 
+            
 
       - name: 6. Upload results
         uses: actions/upload-artifact@v4
