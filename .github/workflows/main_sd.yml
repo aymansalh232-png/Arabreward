@@ -31,21 +31,10 @@ jobs:
           ENVIRONMENT: "demo"
         run: python data_feed.py
 
-      - name: 5. Run Supply & Demand Backtest
+      - name: 5. Run Supply & Demand Backtest v2
         run: |
           python backtest_sd.py \
             --data-dir data/raw \
             --spread 1.2 \
             --slippage 0.2 \
-            --models aggressive,normal 
-            
-
-      - name: 6. Upload results
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: sd-backtest-results
-          path: |
-            results_aggressive.csv
-            results_normal.csv
-          if-no-files-found: warn
+            --models aggressive,normal
