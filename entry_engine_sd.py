@@ -1,150 +1,88 @@
-"""entry_engine_sd.py - Supply & Demand Entry Models (v3 Confidence)."""
+"""entry_engine_sd.py - Mean Reversion Scalping (3 indicators only).
+
+BUY conditions (all must be true):
+  - H1 close above EMA 200 (trend filter)
+  - M5 RSI(14) < RSI_BUY_THRESHOLD
+  - M5 price touched lower Bollinger Band
+  - M5 candle closes bullish (confirmation)
+  - Within active session hour range
+
+SELL conditions: mirror.
+"""
 from __future__ import annotations
 from typing import Optional
-from sd_zones import Zone, get_state_at, rank_and_select, PIP_SIZE
 
-MIN_RR = 2.0
-MAX_RISK_PIPS = 50.0
-MIN_STRENGTH_RATIO = 0.50  # متسامح
+PIP_SIZE = 0.0001
+
+# Tunable parameters (start here, we test and adjust)
+RSI_BUY_THRESHOLD = 35.0
+RSI_SELL_THRESHOLD = 65.0
+SESSION_START_HOUR = 10      # UTC
+SESSION_END_HOUR = 16        # UTC
+SL_ATR_MULT = 1.5
+TP_ATR_MULT = 2.5
+MIN_RR = 1.4
 
 
-def pick_nearest_valid(valid_zones, price, zone_type):
-    if not valid_zones:
+def is_session_active(hour: int) -> bool:
+    return SESSION_START_HOUR <= hour <= SESSION_END_HOUR
+
+
+def check_entry(
+    *, m5_row: dict, prev_m5_row: dict,
+    h1_ema200: Optional[float],
+    current_hour: int,
+) -> Optional[dict]:
+    if h1_ema200 is None:
         return None
-    if zone_type == "DEMAND":
-        return min(valid_zones, key=lambda z: abs(price - z.top))
-    return min(valid_zones, key=lambda z: abs(price - z.bottom))
+    if not is_session_active(current_hour):
+        return None
 
+    rsi = m5_row.get("rsi_14")
+    atr = m5_row.get("atr_14")
+    bb_u = m5_row.get("bb_upper")
+    bb_l = m5_row.get("bb_lower")
+    if rsi is None or atr is None or atr <= 0 or bb_u is None or bb_l is None:
+        return None
 
-def passes_ratio_check(candidate: Optional[Zone], strongest: Optional[Zone],
-                       min_ratio: float = MIN_STRENGTH_RATIO) -> bool:
-    if candidate is None or strongest is None:
-        return False
-    if strongest.cached_strength <= 0:
-        return True
-    return candidate.cached_strength >= min_ratio * strongest.cached_strength
+    o = m5_row["open"]
+    c = m5_row["close"]
+    h = m5_row["high"]
+    l = m5_row["low"]
 
+    h1_bull = c > h1_ema200
+    h1_bear = c < h1_ema200
 
-def m5_confirm_bullish(m5_rows_upto, atr_m5, body_min=0.60):
-    if len(m5_rows_upto) < 5:
-        return False
-    t = m5_rows_upto[-1]
-    prev = m5_rows_upto[-2]
-    body = abs(t["close"] - t["open"])
-    rng = t["high"] - t["low"]
-    if rng > 0 and body / rng >= body_min:
-        if t["close"] > prev["open"] and t["open"] <= prev["close"]:
-            return True
-    last_high = None
-    for i in range(len(m5_rows_upto) - 2, max(-1, len(m5_rows_upto) - 10), -1):
-        if m5_rows_upto[i]["high"] > t["high"]:
-            last_high = m5_rows_upto[i]["high"]
-            break
-    if last_high is not None and t["close"] > last_high:
-        return True
-    return False
+    # BUY
+    if h1_bull and rsi < RSI_BUY_THRESHOLD and l <= bb_l and c > o:
+        sl = l - SL_ATR_MULT * atr
+        risk = c - sl
+        if risk <= 0:
+            return None
+        tp = c + TP_ATR_MULT * atr
+        rr = (tp - c) / risk
+        if rr < MIN_RR:
+            return None
+        return {
+            "signal": "BUY", "entry": c, "sl": sl, "tp": tp,
+            "risk": risk, "rr": rr, "atr": atr,
+            "reason": f"BUY: H1>EMA200, RSI={rsi:.1f}, BB touched, bullish",
+        }
 
-
-def m5_confirm_bearish(m5_rows_upto, atr_m5, body_min=0.60):
-    if len(m5_rows_upto) < 5:
-        return False
-    t = m5_rows_upto[-1]
-    prev = m5_rows_upto[-2]
-    body = abs(t["close"] - t["open"])
-    rng = t["high"] - t["low"]
-    if rng > 0 and body / rng >= body_min:
-        if t["close"] < prev["open"] and t["open"] >= prev["close"]:
-            return True
-    last_low = None
-    for i in range(len(m5_rows_upto) - 2, max(-1, len(m5_rows_upto) - 10), -1):
-        if m5_rows_upto[i]["low"] < t["low"]:
-            last_low = m5_rows_upto[i]["low"]
-            break
-    if last_low is not None and t["close"] < last_low:
-        return True
-    return False
-
-
-def try_aggressive_entry_v3(
-    *, price: float, valid_demands, valid_supplies,
-    strongest_demand, strongest_supply, atr_m15: float, min_rr: float = MIN_RR,
-) -> Optional[dict]:
-    """Aggressive v3: enter at zone touch, ATR-based SL/TP (safe from stop hunts)."""
-
-    # Demand (BUY)
-    nd = pick_nearest_valid(valid_demands, price, "DEMAND")
-    if nd and passes_ratio_check(nd, strongest_demand):
-        if nd.bottom <= price <= nd.top:
-            sl = price - 1.5 * atr_m15
-            risk = price - sl
-            tp = price + 3.0 * atr_m15  # 1:2 R:R
-            rr = (tp - price) / risk if risk > 0 else 0
-            if rr >= min_rr:
-                return {
-                    "signal": "BUY", "model": "AGGRESSIVE",
-                    "zone_id": nd.id, "entry": price,
-                    "sl": sl, "tp": tp, "risk_pips": risk / PIP_SIZE,
-                    "rr": rr, "reason": f"Aggressive BUY @ Demand #{nd.id}",
-                }
-
-    # Supply (SELL)
-    ns = pick_nearest_valid(valid_supplies, price, "SUPPLY")
-    if ns and passes_ratio_check(ns, strongest_supply):
-        if ns.bottom <= price <= ns.top:
-            sl = price + 1.5 * atr_m15
-            risk = sl - price
-            tp = price - 3.0 * atr_m15
-            rr = (price - tp) / risk if risk > 0 else 0
-            if rr >= min_rr:
-                return {
-                    "signal": "SELL", "model": "AGGRESSIVE",
-                    "zone_id": ns.id, "entry": price,
-                    "sl": sl, "tp": tp, "risk_pips": risk / PIP_SIZE,
-                    "rr": rr, "reason": f"Aggressive SELL @ Supply #{ns.id}",
-                }
-
-    return None
-
-
-def try_normal_entry_v3(
-    *, price: float, valid_demands, valid_supplies,
-    strongest_demand, strongest_supply, m5_rows_upto, atr_m5: float,
-    atr_m15: float, min_rr: float = MIN_RR,
-) -> Optional[dict]:
-    """Normal v3: price in zone + M5 confirmation, ATR-based SL/TP."""
-
-    nd = pick_nearest_valid(valid_demands, price, "DEMAND")
-    if nd and passes_ratio_check(nd, strongest_demand):
-        if nd.bottom <= price <= nd.top:
-            if m5_confirm_bullish(m5_rows_upto, atr_m5):
-                confirm_close = m5_rows_upto[-1]["close"]
-                sl = confirm_close - 1.5 * atr_m15
-                risk = confirm_close - sl
-                tp = confirm_close + 3.0 * atr_m15
-                rr = (tp - confirm_close) / risk if risk > 0 else 0
-                if rr >= min_rr:
-                    return {
-                        "signal": "BUY", "model": "NORMAL",
-                        "zone_id": nd.id, "entry": confirm_close,
-                        "sl": sl, "tp": tp, "risk_pips": risk / PIP_SIZE,
-                        "rr": rr, "reason": f"Normal BUY @ Demand #{nd.id}",
-                    }
-
-    ns = pick_nearest_valid(valid_supplies, price, "SUPPLY")
-    if ns and passes_ratio_check(ns, strongest_supply):
-        if ns.bottom <= price <= ns.top:
-            if m5_confirm_bearish(m5_rows_upto, atr_m5):
-                confirm_close = m5_rows_upto[-1]["close"]
-                sl = confirm_close + 1.5 * atr_m15
-                risk = sl - confirm_close
-                tp = confirm_close - 3.0 * atr_m15
-                rr = (confirm_close - tp) / risk if risk > 0 else 0
-                if rr >= min_rr:
-                    return {
-                        "signal": "SELL", "model": "NORMAL",
-                        "zone_id": ns.id, "entry": confirm_close,
-                        "sl": sl, "tp": tp, "risk_pips": risk / PIP_SIZE,
-                        "rr": rr, "reason": f"Normal SELL @ Supply #{ns.id}",
-                    }
+    # SELL
+    if h1_bear and rsi > RSI_SELL_THRESHOLD and h >= bb_u and c < o:
+        sl = h + SL_ATR_MULT * atr
+        risk = sl - c
+        if risk <= 0:
+            return None
+        tp = c - TP_ATR_MULT * atr
+        rr = (c - tp) / risk
+        if rr < MIN_RR:
+            return None
+        return {
+            "signal": "SELL", "entry": c, "sl": sl, "tp": tp,
+            "risk": risk, "rr": rr, "atr": atr,
+            "reason": f"SELL: H1<EMA200, RSI={rsi:.1f}, BB touched, bearish",
+        }
 
     return None
