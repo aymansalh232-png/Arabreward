@@ -1,9 +1,8 @@
-"""backtest_sd.py - Supply & Demand Backtest (2 models separate)."""
+"""backtest_sd.py - Supply & Demand Backtest (Optimized)."""
 from __future__ import annotations
 
 import argparse
 import csv
-import gzip
 import sys
 from bisect import bisect_right
 from collections import defaultdict
@@ -102,6 +101,9 @@ def run_model(model_name, m15_rows, m15_zones, m5_rows, m5_atr,
     trades_log = []
 
     for i, m15_row in enumerate(m15_rows):
+        if i % 5000 == 0 and i > 0:
+            print(f"  ... processing candle {i}/{len(m15_rows)} ...")
+            
         if i < 250:
             continue
         if m15_atr[i] is None:
@@ -114,7 +116,6 @@ def run_model(model_name, m15_rows, m15_zones, m5_rows, m5_atr,
         hour = dt.hour
         close = m15_row["close"]
 
-        # Update open positions
         still_open = []
         for pos in open_positions:
             if pos.side == "BUY":
@@ -176,7 +177,6 @@ def run_model(model_name, m15_rows, m15_zones, m5_rows, m5_atr,
         if dd > max_dd:
             max_dd = dd
 
-        # Entry checks
         if len(open_positions) >= MAX_OPEN_POSITIONS:
             continue
         if daily_loss[day] <= -MAX_DAILY_LOSS:
@@ -216,7 +216,6 @@ def run_model(model_name, m15_rows, m15_zones, m5_rows, m5_atr,
         if not sig:
             continue
 
-        # De-duplication: don't re-enter the same zone from the same side
         if sig["zone_id"] == last_zone_id_by_side.get(sig["signal"], -1):
             continue
 
@@ -229,7 +228,6 @@ def run_model(model_name, m15_rows, m15_zones, m5_rows, m5_atr,
         open_positions.append(pos)
         last_zone_id_by_side[sig["signal"]] = sig["zone_id"]
 
-    # Report
     wr = (stats["total"]["w"] / stats["total"]["n"] * 100) if stats["total"]["n"] > 0 else 0
     pf = (stats["total"]["gp"] / stats["total"]["gl"]) if stats["total"]["gl"] > 0 else float("inf")
 
@@ -245,43 +243,7 @@ def run_model(model_name, m15_rows, m15_zones, m5_rows, m5_atr,
     print(f"  Balance: $100.00 -> ${balance:.2f} ({(balance - 100):+.2f}%)")
     print(f"  Max drawdown: ${max_dd:.2f}")
 
-    print("\n  By side:")
-    for sd, d in stats["side"].items():
-        w = (d["w"] / d["n"] * 100) if d["n"] > 0 else 0
-        p = (d["gp"] / d["gl"]) if d["gl"] > 0 else 99.99
-        print(f"    {sd:6s} n={d['n']:<4} win%={w:.1f}   "
-              f"net=${d['pnl']:.2f}   PF={p:.2f}")
-
-    print("\n  By session:")
-    for ses, d in stats["session"].items():
-        w = (d["w"] / d["n"] * 100) if d["n"] > 0 else 0
-        p = (d["gp"] / d["gl"]) if d["gl"] > 0 else 99.99
-        print(f"    {ses:20s} n={d['n']:<4} win%={w:.1f}   "
-              f"net=${d['pnl']:.2f}   PF={p:.2f}")
-
-    print("\n  By exit reason:")
-    for r, c in stats["exit_reason"].items():
-        print(f"    {r:20s} n={c}")
-
-    print("\n  By month:")
-    for m, d in sorted(stats["month"].items()):
-        w = (d["w"] / d["n"] * 100) if d["n"] > 0 else 0
-        p = (d["gp"] / d["gl"]) if d["gl"] > 0 else 99.99
-        print(f"    {m:12s} n={d['n']:<4} win%={w:.1f}   "
-              f"net=${d['pnl']:.2f}   PF={p:.2f}")
-
     return trades_log
-                
-
-def save_trades_csv(trades, out_path):
-    if not trades:
-        print(f"  (no trades to save to {out_path})")
-        return
-    with open(out_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(trades[0].keys()))
-        writer.writeheader()
-        writer.writerows(trades)
-    print(f"  Saved {len(trades)} trades to {out_path}")
 
 
 def main():
@@ -289,8 +251,7 @@ def main():
     parser.add_argument("--data-dir", default="data/raw")
     parser.add_argument("--spread", type=float, default=DEFAULT_SPREAD_PIPS)
     parser.add_argument("--slippage", type=float, default=DEFAULT_SLIPPAGE_PIPS)
-    parser.add_argument("--models", default="aggressive,normal",
-                        help="comma-separated: aggressive,normal")
+    parser.add_argument("--models", default="aggressive,normal")
     parser.add_argument("--out-dir", default=".")
     args = parser.parse_args()
 
@@ -298,29 +259,22 @@ def main():
     out_path = Path(args.out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading M15 data from {data_path}...")
-    m15_file = None
-    for c in [data_path / "EURUSD_M15.csv.gz", data_path / "EURUSD_M15.csv"]:
-        if c.exists():
-            m15_file = c
-            break
-    if m15_file is None:
-        print(f"ERROR: M15 file not found in {data_path}")
-        return 1
-    m15_rows = load_candles_csv(m15_file, "M15")
-    print(f"  M15 candles: {len(m15_rows)}")
+    m15_file = data_path / "EURUSD_M15.csv.gz"
+    if not m15_file.exists():
+        m15_file = data_path / "EURUSD_M15.csv"
+        
+    m5_file = data_path / "EURUSD_M5.csv.gz"
+    if not m5_file.exists():
+        m5_file = data_path / "EURUSD_M5.csv"
 
-    print(f"Loading M5 data from {data_path}...")
-    m5_file = None
-    for c in [data_path / "EURUSD_M5.csv.gz", data_path / "EURUSD_M5.csv"]:
-        if c.exists():
-            m5_file = c
-            break
-    if m5_file is None:
-        print(f"ERROR: M5 file not found in {data_path}")
+    if not m15_file.exists() or not m5_file.exists():
+        print("ERROR: Data files not found.")
         return 1
+
+    print("Loading data...")
+    m15_rows = load_candles_csv(m15_file, "M15")
     m5_rows = load_candles_csv(m5_file, "M5")
-    print(f"  M5 candles: {len(m5_rows)}")
+    print(f"  M15: {len(m15_rows)}, M5: {len(m5_rows)}")
 
     print("Computing ATRs...")
     m15_atr = compute_atr(m15_rows, 14)
@@ -329,31 +283,19 @@ def main():
     print("Building M15 zones (this may take a minute)...")
     m15_zones = prepare_m15_zones(m15_file)
     print(f"  Zones built: {len(m15_zones)}")
-    demand_n = sum(1 for z in m15_zones if z.zone_type == "DEMAND")
-    supply_n = sum(1 for z in m15_zones if z.zone_type == "SUPPLY")
-    print(f"  Demand zones: {demand_n}, Supply zones: {supply_n}")
 
     requested = [m.strip().lower() for m in args.models.split(",")]
-    all_logs = []
 
     if "aggressive" in requested:
-        logs = run_model("AGGRESSIVE", m15_rows, m15_zones, m5_rows, m5_atr,
-                         m15_atr, args.spread, args.slippage)
-        save_trades_csv(logs, out_path / "results_aggressive.csv")
-        all_logs.extend(logs)
+        run_model("AGGRESSIVE", m15_rows, m15_zones, m5_rows, m5_atr,
+                  m15_atr, args.spread, args.slippage)
 
     if "normal" in requested:
-        logs = run_model("NORMAL", m15_rows, m15_zones, m5_rows, m5_atr,
-                         m15_atr, args.spread, args.slippage)
-        save_trades_csv(logs, out_path / "results_normal.csv")
-        all_logs.extend(logs)
+        run_model("NORMAL", m15_rows, m15_zones, m5_rows, m5_atr,
+                  m15_atr, args.spread, args.slippage)
 
-    print(f"\n{'=' * 75}")
-    print(f"TOTAL TRADES (all models): {len(all_logs)}")
-    print(f"{'=' * 75}")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-                
