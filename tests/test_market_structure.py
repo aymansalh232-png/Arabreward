@@ -48,10 +48,7 @@ class TestMarketStructure(unittest.TestCase):
 
         self.assertIsNone(result[5]["swing_high"])
 
-        self.assertEqual(
-            result[6]["swing_high"],
-            15,
-        )
+        self.assertEqual(result[6]["swing_high"], 15)
 
         self.assertEqual(
             result[6]["swing_high_pivot_index"],
@@ -71,10 +68,7 @@ class TestMarketStructure(unittest.TestCase):
             right_bars=3,
         )
 
-        self.assertEqual(
-            result[6]["swing_low"],
-            5,
-        )
+        self.assertEqual(result[6]["swing_low"], 5)
 
         self.assertEqual(
             result[6]["swing_low_pivot_index"],
@@ -163,11 +157,18 @@ class TestMarketStructure(unittest.TestCase):
         )
 
     def test_bearish_break_after_bullish_trend_is_choch(self):
-        rows = self.rows + make_rows(
+
+        rows = make_rows(
+            highs=[10, 11, 12, 15, 13, 12, 11],
+            lows=[8, 7, 6, 5, 6, 7, 8],
+            closes=[9, 10, 11, 13, 12, 10, 9],
+        )
+
+        rows += make_rows(
             highs=[17, 8],
-            lows=[8, 6],
-            closes=[16, 6.5],
-            start_minute=len(self.rows),
+            lows=[8, 4],
+            closes=[16, 4.5],
+            start_minute=len(rows),
         )
 
         result = analyze_market_structure(
@@ -176,11 +177,25 @@ class TestMarketStructure(unittest.TestCase):
             right_bars=3,
         )
 
+        # تأكيد وجود Swing High عند المستوى 15
+        self.assertEqual(
+            result[6]["swing_high"],
+            15,
+        )
+
+        # تأكيد وجود Swing Low عند المستوى 5
+        self.assertEqual(
+            result[6]["swing_low"],
+            5,
+        )
+
+        # كسر القمة = BOS صاعد
         self.assertEqual(
             result[7]["structure_event"],
             "BOS_BULL",
         )
 
+        # كسر القاع بعد الاتجاه الصاعد = CHOCH هابط
         self.assertEqual(
             result[8]["structure_event"],
             "CHOCH_BEAR",
@@ -189,6 +204,11 @@ class TestMarketStructure(unittest.TestCase):
         self.assertEqual(
             result[8]["market_trend"],
             "bearish",
+        )
+
+        self.assertEqual(
+            result[8]["broken_level"],
+            5,
         )
 
     def test_invalid_ohlc_is_rejected(self):
