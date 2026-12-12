@@ -1,18 +1,26 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from market_structure import analyze_market_structure
 
 
-def make_rows(highs, lows, closes):
+def make_rows(highs, lows, closes, start_minute=0):
     rows = []
+
+    base_time = datetime(
+        2026, 1, 1, 0, 0, 0,
+        tzinfo=timezone.utc
+    )
 
     for i, (high, low, close) in enumerate(
         zip(highs, lows, closes)
     ):
+        timestamp = base_time + timedelta(
+            minutes=start_minute + i
+        )
+
         rows.append({
-            "timestamp_utc": (
-                f"2026-01-01T00:{i:02d}:00+00:00"
-            ),
+            "timestamp_utc": timestamp.isoformat(),
             "open": close - 0.1,
             "high": high,
             "low": low,
@@ -89,6 +97,7 @@ class TestMarketStructure(unittest.TestCase):
             highs=[17],
             lows=[8],
             closes=[16],
+            start_minute=len(self.rows),
         )
 
         result = analyze_market_structure(
@@ -117,6 +126,7 @@ class TestMarketStructure(unittest.TestCase):
             highs=[16],
             lows=[8],
             closes=[14.9],
+            start_minute=len(self.rows),
         )
 
         result = analyze_market_structure(
@@ -134,6 +144,7 @@ class TestMarketStructure(unittest.TestCase):
             highs=[17, 18],
             lows=[8, 9],
             closes=[16, 17],
+            start_minute=len(self.rows),
         )
 
         result = analyze_market_structure(
@@ -156,6 +167,7 @@ class TestMarketStructure(unittest.TestCase):
             highs=[17, 8],
             lows=[8, 6],
             closes=[16, 6.5],
+            start_minute=len(self.rows),
         )
 
         result = analyze_market_structure(
