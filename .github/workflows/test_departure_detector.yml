@@ -1,0 +1,36 @@
+name: AYMAN - Departure Detector Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "supply_demand/**"
+      - "tests/**"
+      - ".github/workflows/test_departure_detector.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+
+      - name: Test Departure Detector
+        run: |
+          python -m unittest tests.test_supply_demand.TestDepartureDetector -v
+
+      - name: Run All Project Tests
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
