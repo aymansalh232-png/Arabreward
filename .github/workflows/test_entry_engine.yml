@@ -1,0 +1,30 @@
+name: AYMAN Entry Engine Tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "supply_demand/entry_engine.py"
+      - "tests/test_entry_engine.py"
+      - ".github/workflows/test_entry_engine.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+
+      - name: Run Entry Engine Tests
+        run: |
+          python -m unittest tests.test_entry_engine -v
