@@ -1,12 +1,12 @@
 """
 AYMAN ENTRY ENGINE
-Version 1.0
+Version 1.1
 
 Purpose:
 - Convert qualified Signal Fusion candidates into entry candidates.
 - Require M5 zone rejection and structure confirmation.
 - Require M1 price-action trigger.
-- Calculate technical invalidation and 1:2 target.
+- Calculate technical invalidation and reward target.
 - Reject late entries.
 
 Safety:
@@ -30,7 +30,6 @@ VALID_STRUCTURE = {
     "BULLISH": {"BOS_BULL", "CHOCH_BULL"},
     "BEARISH": {"BOS_BEAR", "CHOCH_BEAR"},
 }
-
 
 DEFAULT_CONFIG = {
     "reward_risk": 2.0,
@@ -113,6 +112,15 @@ def _validate_candle(candle, timeframe_seconds):
         else 0.0
     )
 
+    # IMPORTANT:
+    # Preserve market structure metadata.
+    # Otherwise BOS/CHOCH information is lost.
+    if "structure_event" in candle:
+        event = candle["structure_event"]
+
+        if event is not None:
+            values["structure_event"] = str(event).upper()
+
     return values
 
 
@@ -191,10 +199,10 @@ def _find_rejection(candles, direction, zone_low, zone_high, config):
     """
     Find the latest valid M5 zone rejection.
 
-    The rejection candle must:
+    Rejection candle must:
     - Touch the zone.
     - Close outside the zone in the expected direction.
-    - Have a directional body.
+    - Have sufficient directional body strength.
     """
 
     valid = []
@@ -212,15 +220,9 @@ def _find_rejection(candles, direction, zone_low, zone_high, config):
         bearish = candle["close"] < candle["open"]
 
         if direction == "BULLISH":
-            rejected = (
-                bullish
-                and candle["close"] > zone_high
-            )
+            rejected = bullish and candle["close"] > zone_high
         else:
-            rejected = (
-                bearish
-                and candle["close"] < zone_low
-            )
+            rejected = bearish and candle["close"] < zone_low
 
         if not rejected:
             continue
@@ -237,12 +239,17 @@ def _find_rejection(candles, direction, zone_low, zone_high, config):
 
 
 def _validate_structure(candle, direction):
-    event = str(candle.get("structure_event", "")).upper()
+    event = candle.get("structure_event", "")
 
     return event in VALID_STRUCTURE[direction]
 
 
-def _validate_m1_trigger(candles, direction, minimum_body_ratio):
+def _validate_m1_trigger(
+    candles,
+    direction,
+    minimum_body_ratio,
+    require_m1_break=True,
+):
     previous = candles[-2]
     current = candles[-1]
 
@@ -250,24 +257,50 @@ def _validate_m1_trigger(candles, direction, minimum_body_ratio):
         return False, "WEAK_M1_BODY"
 
     if direction == "BULLISH":
-        directional = current["close"] > current["open"]
-
-        if not directional:
+        if current["close"] <= current["open"]:
             return False, "M1_NOT_BULLISH"
 
-        if current["close"] <= previous["high"]:
+        if (
+            require_m1_break
+            and current["close"] <= previous["high"]
+        ):
             return False, "M1_BREAK_NOT_CONFIRMED"
 
     else:
-        directional = current["close"] < current["open"]
-
-        if not directional:
+        if current["close"] >= current["open"]:
             return False, "M1_NOT_BEARISH"
 
-        if current["close"] >= previous["low"]:
+        if (
+            require_m1_break
+            and current["close"] >= previous["low"]
+        ):
             return False, "M1_BREAK_NOT_CONFIRMED"
 
     return True, None
+
+
+def _wait(reason, direction):
+    return {
+        "status": "WAIT",
+        "entry_ready": False,
+        "risk_approved": False,
+        "execution_enabled": False,
+        "reason": reason,
+        "direction": direction,
+    }
+
+
+def _rejected(reason, **extra):
+    result = {
+        "status": "REJECTED",
+        "entry_ready": False,
+        "risk_approved": False,
+        "execution_enabled": False,
+        "reason": reason,
+    }
+
+    result.update(extra)
+    return result
 
 
 def evaluate_entry(
@@ -281,13 +314,13 @@ def evaluate_entry(
     config=None,
 ):
     """
-    Generate an entry candidate.
+    Generate a preliminary entry candidate.
 
-    Timestamps are candle OPEN timestamps.
-    Evaluation timestamp is the current decision time.
+    Candle timestamps are candle OPEN timestamps.
+    evaluation_timestamp is the decision time.
 
-    This function does not execute trades and does not
-    approve monetary risk.
+    This function does not execute trades.
+    It does not approve monetary risk.
     """
 
     settings = dict(DEFAULT_CONFIG)
@@ -295,6 +328,7 @@ def evaluate_entry(
     if config is not None:
         if not isinstance(config, Mapping):
             raise ValueError("config must be a mapping")
+
         settings.update(config)
 
     settings["reward_risk"] = _number(
@@ -327,11 +361,14 @@ def evaluate_entry(
         0,
     )
 
-    if (
-        settings["minimum_m5_body_ratio"] > 1
-        or settings["minimum_m1_body_ratio"] > 1
-    ):
-        raise ValueError("Body ratio cannot exceed 1")
+    if settings["minimum_m5_body_ratio"] > 1:
+        raise ValueError("M5 body ratio cannot exceed 1")
+
+    if settings["minimum_m1_body_ratio"] > 1:
+        raise ValueError("M1 body ratio cannot exceed 1")
+
+    if not isinstance(settings["require_m1_break"], bool):
+        raise ValueError("require_m1_break must be boolean")
 
     direction, zone_low, zone_high = _validate_candidate(
         candidate,
@@ -357,15 +394,18 @@ def evaluate_entry(
         minimum=2,
     )
 
+    # No future candles.
     if m5[-1]["close_timestamp"] > evaluation_time:
         raise ValueError("Future M5 candle")
 
     if m1[-1]["close_timestamp"] > evaluation_time:
         raise ValueError("Future M1 candle")
 
+    # M1 data must reach at least the latest M5 close.
     if m1[-1]["close_timestamp"] < m5[-1]["close_timestamp"]:
         raise ValueError("M1 data is stale")
 
+    # Step 1: Find M5 rejection.
     rejection_result = _find_rejection(
         m5,
         direction,
@@ -375,135 +415,133 @@ def evaluate_entry(
     )
 
     if rejection_result is None:
-        return {
-            "status": "WAIT",
-            "entry_ready": False,
-            "reason": "NO_VALID_M5_ZONE_REJECTION",
-            "direction": direction,
-        }
+        return _wait(
+            "NO_VALID_M5_ZONE_REJECTION",
+            direction,
+        )
 
     rejection_index, rejection = rejection_result
 
-    # Structure confirmation must happen after rejection.
+    # Step 2: Find structure confirmation after rejection.
     confirmation = None
 
     for candle in m5[rejection_index + 1:]:
         if _validate_structure(candle, direction):
             confirmation = candle
+            break
 
     if confirmation is None:
-        return {
-            "status": "WAIT",
-            "entry_ready": False,
-            "reason": "MISSING_POST_REJECTION_M5_STRUCTURE",
-            "direction": direction,
-        }
+        return _wait(
+            "MISSING_POST_REJECTION_M5_STRUCTURE",
+            direction,
+        )
 
+    # Step 3: M1 trigger must occur after M5 confirmation.
     if confirmation["close_timestamp"] > m1[-1]["close_timestamp"]:
-        return {
-            "status": "WAIT",
-            "entry_ready": False,
-            "reason": "M1_TRIGGER_PRECEDES_M5_CONFIRMATION",
-            "direction": direction,
-        }
+        return _wait(
+            "M1_TRIGGER_PRECEDES_M5_CONFIRMATION",
+            direction,
+        )
 
     trigger_ok, trigger_reason = _validate_m1_trigger(
         m1,
         direction,
         settings["minimum_m1_body_ratio"],
+        settings["require_m1_break"],
     )
 
     if not trigger_ok:
-        return {
-            "status": "WAIT",
-            "entry_ready": False,
-            "reason": trigger_reason,
-            "direction": direction,
-        }
+        return _wait(trigger_reason, direction)
 
+    # Step 4: Calculate entry.
     entry = m1[-1]["close"]
 
     maximum_distance = (
         atr * settings["max_entry_distance_atr"]
     )
 
+    # Step 5: Technical invalidation and target.
     if direction == "BULLISH":
         distance = max(0.0, entry - zone_high)
+
         invalidation = rejection["low"] - (
             atr * settings["stop_buffer_atr"]
         )
 
         if invalidation >= entry:
-            return {
-                "status": "REJECTED",
-                "entry_ready": False,
-                "reason": "INVALID_BUY_STOP",
-            }
+            return _rejected("INVALID_BUY_STOP")
 
         risk_distance = entry - invalidation
+
         target = entry + (
             risk_distance * settings["reward_risk"]
         )
 
     else:
         distance = max(0.0, zone_low - entry)
+
         invalidation = rejection["high"] + (
             atr * settings["stop_buffer_atr"]
         )
 
         if invalidation <= entry:
-            return {
-                "status": "REJECTED",
-                "entry_ready": False,
-                "reason": "INVALID_SELL_STOP",
-            }
+            return _rejected("INVALID_SELL_STOP")
 
         risk_distance = invalidation - entry
+
         target = entry - (
             risk_distance * settings["reward_risk"]
         )
 
+    # Step 6: Reject late entries.
     if distance > maximum_distance:
-        return {
-            "status": "REJECTED",
-            "entry_ready": False,
-            "reason": "ENTRY_TOO_FAR_FROM_ZONE",
-            "distance_atr": round(distance / atr, 4),
-            "maximum_distance_atr": settings[
+        return _rejected(
+            "ENTRY_TOO_FAR_FROM_ZONE",
+            distance_atr=round(distance / atr, 4),
+            maximum_distance_atr=settings[
                 "max_entry_distance_atr"
             ],
-        }
+        )
 
     if target <= 0:
-        return {
-            "status": "REJECTED",
-            "entry_ready": False,
-            "reason": "INVALID_TARGET_PRICE",
-        }
+        return _rejected("INVALID_TARGET_PRICE")
 
+    # Step 7: Return candidate only.
     return {
         "status": "ENTRY_CANDIDATE",
         "entry_ready": False,
         "risk_approved": False,
+        "execution_enabled": False,
+
         "symbol": candidate.get("symbol", "EURUSD"),
         "zone_id": candidate.get("zone_id"),
+
         "direction": direction,
         "side": "BUY" if direction == "BULLISH" else "SELL",
+
         "setup_type": candidate.get("setup_type"),
         "fusion_score": candidate.get("fusion_score"),
+
         "entry_price": entry,
         "invalidation_price": invalidation,
         "target_price": target,
+
         "reward_risk": settings["reward_risk"],
         "atr_m1": atr,
+
         "entry_distance_atr": round(distance / atr, 4),
-        "rejection_timestamp": rejection["timestamp"].isoformat(),
+
+        "rejection_timestamp": (
+            rejection["timestamp"].isoformat()
+        ),
+
         "m5_confirmation_timestamp": (
             confirmation["close_timestamp"].isoformat()
         ),
+
         "m1_trigger_timestamp": (
             m1[-1]["close_timestamp"].isoformat()
         ),
+
         "reasons": [],
-        "execution_enabled": False,
-  }
+}
