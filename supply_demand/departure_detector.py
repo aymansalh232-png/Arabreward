@@ -1,16 +1,18 @@
 """
 AYMAN SUPPLY & DEMAND
-Departure Detector v1.0
+Departure Detector v1.1
 
 Detects strong bullish or bearish departures
 after a previously detected price base.
 
 Only closed candles are evaluated.
 No future candles are accessed.
+
+Confirmation is based on the ACTUAL CLOSE
+of the candle that first satisfies all conditions.
 """
 
 from dataclasses import dataclass, asdict
-from typing import Optional
 
 
 @dataclass
@@ -51,6 +53,26 @@ class DepartureDetector:
         max_departure_candles=3,
     ):
 
+        if min_net_move_atr <= 0:
+            raise ValueError(
+                "min_net_move_atr must be positive"
+            )
+
+        if min_single_body_atr <= 0:
+            raise ValueError(
+                "min_single_body_atr must be positive"
+            )
+
+        if min_aggregate_body_atr <= 0:
+            raise ValueError(
+                "min_aggregate_body_atr must be positive"
+            )
+
+        if max_departure_candles < 1:
+            raise ValueError(
+                "max_departure_candles must be >= 1"
+            )
+
         self.min_net_move_atr = min_net_move_atr
         self.min_single_body_atr = min_single_body_atr
         self.min_aggregate_body_atr = (
@@ -61,14 +83,9 @@ class DepartureDetector:
             max_departure_candles
         )
 
-        if max_departure_candles < 1:
-            raise ValueError(
-                "max_departure_candles must be >= 1"
-            )
-
-    # ----------------------------------------------
+    # ------------------------------------------
     # BASE ACCESS
-    # ----------------------------------------------
+    # ------------------------------------------
 
     @staticmethod
     def get_base_value(base, key):
@@ -78,9 +95,9 @@ class DepartureDetector:
 
         return getattr(base, key)
 
-    # ----------------------------------------------
+    # ------------------------------------------
     # CANDLE BODY
-    # ----------------------------------------------
+    # ------------------------------------------
 
     @staticmethod
     def candle_body(candle):
@@ -90,9 +107,9 @@ class DepartureDetector:
             - float(candle["open"])
         )
 
-    # ----------------------------------------------
+    # ------------------------------------------
     # DIRECTIONAL BODY
-    # ----------------------------------------------
+    # ------------------------------------------
 
     @staticmethod
     def directional_body(candle, direction):
@@ -101,13 +118,19 @@ class DepartureDetector:
         close_price = float(candle["close"])
 
         if direction == "BULLISH":
-            return max(0.0, close_price - open_price)
+            return max(
+                0.0,
+                close_price - open_price,
+            )
 
-        return max(0.0, open_price - close_price)
+        return max(
+            0.0,
+            open_price - close_price,
+        )
 
-    # ----------------------------------------------
+    # ------------------------------------------
     # EVALUATE DEPARTURE
-    # ----------------------------------------------
+    # ------------------------------------------
 
     def evaluate(
         self,
@@ -122,26 +145,37 @@ class DepartureDetector:
                 "Direction must be BULLISH or BEARISH"
             )
 
+        if not candles:
+            return None
+
         base_start = int(
             self.get_base_value(
-                base, "start_index"
+                base,
+                "start_index",
             )
         )
 
         base_end = int(
             self.get_base_value(
-                base, "end_index"
+                base,
+                "end_index",
             )
         )
 
         atr = float(
-            self.get_base_value(base, "atr")
+            self.get_base_value(
+                base,
+                "atr",
+            )
         )
 
         if atr <= 0:
             return None
 
-        if base_start < 0 or base_end < base_start:
+        if base_start < 0:
+            return None
+
+        if base_end < base_start:
             return None
 
         if base_end >= len(candles):
@@ -149,6 +183,9 @@ class DepartureDetector:
 
         if current_index is None:
             current_index = len(candles) - 1
+
+        if current_index < 0:
+            return None
 
         if current_index >= len(candles):
             raise ValueError(
@@ -158,17 +195,25 @@ class DepartureDetector:
         if current_index <= base_end:
             return None
 
-        # The base boundary uses candle bodies.
+        # --------------------------------------
+        # BASE EDGE
+        # --------------------------------------
+
         if direction == "BULLISH":
+
             base_edge = float(
                 self.get_base_value(
-                    base, "body_high"
+                    base,
+                    "body_high",
                 )
             )
+
         else:
+
             base_edge = float(
                 self.get_base_value(
-                    base, "body_low"
+                    base,
+                    "body_low",
                 )
             )
 
@@ -179,87 +224,18 @@ class DepartureDetector:
             current_index,
         )
 
-        departure = candles[
-            first_departure:last_departure + 1
-        ]
+        # --------------------------------------
+        # SEARCH FOR FIRST CONFIRMATION
+        # --------------------------------------
 
-        if not departure:
-            return None
-
-        # Every departure candle must support
-        # the same directional movement.
-        directional_bodies = []
-
-        max_body = 0.0
-
-        for candle in departure:
-
-            body = self.directional_body(
-                candle,
-                direction,
-            )
-
-            directional_bodies.append(body)
-
-            max_body = max(
-                max_body,
-                self.candle_body(candle),
-            )
-
-        aggregate_body = sum(directional_bodies)
-
-        if direction == "BULLISH":
-
-            confirmation_close = max(
-                float(c["close"])
-                for c in departure
-            )
-
-            net_move = (
-                confirmation_close - base_edge
-            )
-
-        else:
-
-            confirmation_close = min(
-                float(c["close"])
-                for c in departure
-            )
-
-            net_move = (
-                base_edge - confirmation_close
-            )
-
-        net_move_atr = net_move / atr
-
-        max_body_atr = max_body / atr
-
-        aggregate_body_atr = (
-            aggregate_body / atr
-        )
-
-        # A strong departure requires:
-        # 1. Sufficient net movement.
-        # 2. At least one strong candle body
-        #    OR sufficient aggregate directional bodies.
-
-        movement_ok = (
-            net_move_atr >= self.min_net_move_atr
-        )
-
-        body_ok = (
-            max_body_atr >= self.min_single_body_atr
-            or
-            aggregate_body_atr
-            >= self.min_aggregate_body_atr
-        )
-
-        if not movement_ok or not body_ok:
-            return None
-
-        # Find the first candle at which
-        # the departure conditions were satisfied.
         confirmation_index = None
+        confirmation_close = None
+
+        selected_departure = None
+
+        net_move_atr = 0.0
+        max_body_atr = 0.0
+        aggregate_body_atr = 0.0
 
         for i in range(
             first_departure,
@@ -270,73 +246,104 @@ class DepartureDetector:
                 first_departure:i + 1
             ]
 
+            if not subset:
+                continue
+
+            # IMPORTANT:
+            # Confirmation movement must use
+            # the current candle's actual close.
+            current_close = float(
+                candles[i]["close"]
+            )
+
             if direction == "BULLISH":
 
-                close_price = max(
-                    float(c["close"])
-                    for c in subset
+                net_move = (
+                    current_close - base_edge
                 )
-
-                move = close_price - base_edge
 
             else:
 
-                close_price = min(
-                    float(c["close"])
-                    for c in subset
+                net_move = (
+                    base_edge - current_close
                 )
 
-                move = base_edge - close_price
+            current_net_atr = (
+                net_move / atr
+            )
 
-            subset_bodies = [
-                self.directional_body(c, direction)
-                for c in subset
+            # Calculate bodies using only candles
+            # available up to the current index.
+
+            directional_bodies = [
+                self.directional_body(
+                    candle,
+                    direction,
+                )
+                for candle in subset
             ]
 
-            subset_max_body = max(
-                self.candle_body(c)
-                for c in subset
+            absolute_bodies = [
+                self.candle_body(candle)
+                for candle in subset
+            ]
+
+            current_max_body = max(
+                absolute_bodies
             )
 
-            subset_net_atr = move / atr
-
-            subset_max_atr = (
-                subset_max_body / atr
+            current_aggregate_body = sum(
+                directional_bodies
             )
 
-            subset_aggregate_atr = (
-                sum(subset_bodies) / atr
+            current_max_body_atr = (
+                current_max_body / atr
             )
 
-            if (
-                subset_net_atr
+            current_aggregate_body_atr = (
+                current_aggregate_body / atr
+            )
+
+            movement_ok = (
+                current_net_atr
                 >= self.min_net_move_atr
-                and
-                (
-                    subset_max_atr
-                    >= self.min_single_body_atr
-                    or
-                    subset_aggregate_atr
-                    >= self.min_aggregate_body_atr
-                )
-            ):
+            )
 
-                confirmation_index = i
-                confirmation_close = close_price
+            body_ok = (
+                current_max_body_atr
+                >= self.min_single_body_atr
+                or
+                current_aggregate_body_atr
+                >= self.min_aggregate_body_atr
+            )
 
-                net_move_atr = subset_net_atr
-                max_body_atr = subset_max_atr
-                aggregate_body_atr = (
-                    subset_aggregate_atr
-                )
+            if not movement_ok or not body_ok:
+                continue
 
-                departure = subset
-                break
+            # First candle satisfying all rules.
+            confirmation_index = i
+
+            confirmation_close = current_close
+
+            selected_departure = subset
+
+            net_move_atr = current_net_atr
+
+            max_body_atr = current_max_body_atr
+
+            aggregate_body_atr = (
+                current_aggregate_body_atr
+            )
+
+            break
 
         if confirmation_index is None:
             return None
 
-        # Normalized research score.
+        # --------------------------------------
+        # STRENGTH SCORE
+        # --------------------------------------
+
         movement_score = min(
             net_move_atr / self.min_net_move_atr,
             2.0,
@@ -346,6 +353,7 @@ class DepartureDetector:
             max(
                 max_body_atr
                 / self.min_single_body_atr,
+
                 aggregate_body_atr
                 / self.min_aggregate_body_atr,
             ),
@@ -363,37 +371,59 @@ class DepartureDetector:
             2,
         )
 
+        # --------------------------------------
+        # RETURN SIGNAL
+        # --------------------------------------
+
         return DepartureSignal(
+
             direction=direction,
 
             base_start_index=base_start,
+
             base_end_index=base_end,
 
             departure_start_index=first_departure,
+
             departure_end_index=confirmation_index,
 
             confirmation_index=confirmation_index,
+
             confirmation_time=str(
                 candles[confirmation_index]["timestamp"]
             ),
 
             base_edge=base_edge,
+
             confirmation_close=confirmation_close,
 
             atr=atr,
-            net_move_atr=round(net_move_atr, 4),
-            max_body_atr=round(max_body_atr, 4),
-            aggregate_body_atr=round(
-                aggregate_body_atr, 4
+
+            net_move_atr=round(
+                net_move_atr,
+                4,
             ),
 
-            departure_candles=len(departure),
+            max_body_atr=round(
+                max_body_atr,
+                4,
+            ),
+
+            aggregate_body_atr=round(
+                aggregate_body_atr,
+                4,
+            ),
+
+            departure_candles=len(
+                selected_departure
+            ),
+
             strength_score=strength_score,
         )
 
-    # ----------------------------------------------
+    # ------------------------------------------
     # DETECT BOTH DIRECTIONS
-    # ----------------------------------------------
+    # ------------------------------------------
 
     def detect(
         self,
