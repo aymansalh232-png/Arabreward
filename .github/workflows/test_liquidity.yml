@@ -1,0 +1,41 @@
+name: AYMAN - Liquidity Detection Tests
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-liquidity:
+    name: Test Liquidity Detection
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Upgrade pip
+        run: |
+          python -m pip install --upgrade pip
+
+      - name: Test Liquidity Levels
+        run: |
+          python -m unittest tests.test_liquidity_levels -v
+
+      - name: Run Full Test Suite
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
