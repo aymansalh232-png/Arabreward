@@ -1,22 +1,26 @@
 name: AYMAN - Market Structure Tests
 
 on:
-  workflow_dispatch:
-
   push:
     branches:
       - main
-    paths:
-      - "market_structure.py"
-      - "tests/test_market_structure.py"
-      - ".github/workflows/test_market_structure.yml"
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  test:
+  test-market-structure:
+    name: Test Market Structure
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Python
@@ -24,10 +28,14 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+
       - name: Test Market Structure
         run: |
           python -m unittest tests.test_market_structure -v
 
-      - name: Run All Tests
+      - name: Run Full Test Suite
         run: |
           python -m unittest discover -s tests -p "test_*.py" -v
