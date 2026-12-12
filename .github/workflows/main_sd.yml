@@ -6,7 +6,8 @@ on:
 jobs:
   run-sd:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 360
+
     steps:
       - name: 1. Checkout
         uses: actions/checkout@v4
@@ -35,6 +36,9 @@ jobs:
         run: |
           python backtest_sd.py \
             --data-dir data/raw \
+            --initial-balance 150 \
+            --lookback-days 730 \
             --spread 1.2 \
             --slippage 0.2 \
-            --models aggressive,normal
+            --max-risk 5 \
+            --commission-per-order 0.01
