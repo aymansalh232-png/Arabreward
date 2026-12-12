@@ -1,0 +1,44 @@
+name: AYMAN Full Test Suite
+
+on:
+workflow_dispatch:
+push:
+branches:
+- main
+paths:
+- "tests/"
+- "supply_demand/"
+- "*.py"
+- ".github/workflows/test_full_suite.yml"
+
+permissions:
+contents: read
+
+jobs:
+full-test-suite:
+name: Run All Unit Tests
+runs-on: ubuntu-latest
+timeout-minutes: 15
+
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
+
+  - name: Set up Python 3.11
+    uses: actions/setup-python@v5
+    with:
+      python-version: "3.11"
+      cache: "pip"
+
+  - name: Upgrade pip
+    run: python -m pip install --upgrade pip
+
+  - name: Install project test dependencies
+    run: |
+      if [ -f requirements.txt ]; then
+        python -m pip install -r requirements.txt
+      fi
+
+  - name: Run complete test suite
+    run: |
+      python -m unittest discover -s tests -p "test_*.py" -v
