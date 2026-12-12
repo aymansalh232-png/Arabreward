@@ -1,15 +1,13 @@
-"""entry_engine_sd.py - Mean Reversion v4 (FIXED H1 trend bug)."""
+"""entry_engine_sd.py - Mean Reversion v5 (Correct R:R)."""
 from __future__ import annotations
 from typing import Optional
 
 PIP_SIZE = 0.0001
 RSI_BUY_THRESHOLD = 40.0
 RSI_SELL_THRESHOLD = 60.0
-SESSION_START_HOUR = 8
-SESSION_END_HOUR = 17
-SL_ATR_MULT = 1.0
-TP_ATR_MULT = 2.0
-MIN_RR = 1.4
+SESSION_START_HOUR = 12
+SESSION_END_HOUR = 16
+MIN_ATR_PIPS = 2.0    # رفض الصفقات إذا كان ATR أقل من نقطتين
 
 
 def check_entry(
@@ -37,67 +35,57 @@ def check_entry(
     bb_u = m5_row.get("bb_upper")
     bb_l = m5_row.get("bb_lower")
     if rsi is None or atr is None or atr <= 0 or bb_u is None or bb_l is None:
-        bump("M5_INDICATORS_NONE")
+        bump("INDICATORS_NONE")
+        return None
+
+    # فلتر ATR الأدنى (تكاليف مقبولة)
+    if atr < MIN_ATR_PIPS * PIP_SIZE:
+        bump("ATR_TOO_SMALL")
         return None
 
     o, c, h, l = m5_row["open"], m5_row["close"], m5_row["high"], m5_row["low"]
+    body = abs(c - o)
+    rng = h - l
+    if rng <= 0:
+        bump("BAD_CANDLE")
+        return None
+    body_ratio = body / rng
 
-    # ✅ الإصلاح الرئيسي: نستخدم إغلاق H1 نفسه مقارنة بـ H1 EMA
     h1_bull = h1_row["close"] > h1_ema
     h1_bear = h1_row["close"] < h1_ema
 
     if h1_bull:
         if rsi >= RSI_BUY_THRESHOLD:
-            bump("BUY_RSI_NOT_LOW")
+            bump("BUY_RSI")
             return None
         if l > bb_l:
-            bump("BUY_NO_BB_TOUCH")
+            bump("BUY_NO_BB")
             return None
-        if c <= o:
-            bump("BUY_NOT_BULLISH_CANDLE")
-            return None
-        sl = l - SL_ATR_MULT * atr
-        risk = c - sl
-        if risk <= 0:
-            bump("BUY_BAD_RISK")
-            return None
-        tp = c + TP_ATR_MULT * atr
-        rr = (tp - c) / risk
-        if rr < MIN_RR:
-            bump("BUY_RR_TOO_LOW")
+        if c <= o or body_ratio < 0.40:
+            bump("BUY_WEAK_CANDLE")
             return None
         bump("BUY_SIGNAL")
         return {
-            "signal": "BUY", "entry": c, "sl": sl, "tp": tp,
-            "risk": risk, "rr": rr,
-            "reason": f"H1 bull, RSI={rsi:.1f}, BB touched",
+            "signal": "BUY",
+            "atr": atr,
+            "reason": f"H1 bull, RSI={rsi:.1f}, BB touched, body={body_ratio:.2f}",
         }
 
     if h1_bear:
         if rsi <= RSI_SELL_THRESHOLD:
-            bump("SELL_RSI_NOT_HIGH")
+            bump("SELL_RSI")
             return None
         if h >= bb_u:
-            bump("SELL_NO_BB_TOUCH")
+            bump("SELL_NO_BB")
             return None
-        if c >= o:
-            bump("SELL_NOT_BEARISH_CANDLE")
-            return None
-        sl = h + SL_ATR_MULT * atr
-        risk = sl - c
-        if risk <= 0:
-            bump("SELL_BAD_RISK")
-            return None
-        tp = c - TP_ATR_MULT * atr
-        rr = (c - tp) / risk
-        if rr < MIN_RR:
-            bump("SELL_RR_TOO_LOW")
+        if c >= o or body_ratio < 0.40:
+            bump("SELL_WEAK_CANDLE")
             return None
         bump("SELL_SIGNAL")
         return {
-            "signal": "SELL", "entry": c, "sl": sl, "tp": tp,
-            "risk": risk, "rr": rr,
-            "reason": f"H1 bear, RSI={rsi:.1f}, BB touched",
+            "signal": "SELL",
+            "atr": atr,
+            "reason": f"H1 bear, RSI={rsi:.1f}, BB touched, body={body_ratio:.2f}",
         }
 
     bump("H1_NEUTRAL")
