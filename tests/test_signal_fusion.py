@@ -48,12 +48,19 @@ def make_liquidity_event(
 
     confirmation = start + timedelta(minutes=20)
 
+    structure_event = (
+        "CHOCH_BULL"
+        if direction == "BULLISH"
+        else "CHOCH_BEAR"
+    )
+
     return {
         "timestamp": start.isoformat(),
         "confirmation_timestamp": confirmation.isoformat(),
         "sweep_direction": direction,
         "status": "CONFIRMED_CANDIDATE",
         "confirmation_status": "CONFIRMED",
+        "confirmation_event": structure_event,
         "score": score,
         "grade": "A",
     }
@@ -130,6 +137,10 @@ class TestSignalFusion(unittest.TestCase):
             result["hard_filters_passed"]
         )
 
+        self.assertTrue(
+            result["liquidity_confirmed"]
+        )
+
         self.assertFalse(
             result["entry_ready"]
         )
@@ -138,9 +149,7 @@ class TestSignalFusion(unittest.TestCase):
 
         result = evaluate_signal(
             make_zone("SUPPLY"),
-            make_context(
-                direction="BEARISH",
-            ),
+            make_context(direction="BEARISH"),
         )
 
         self.assertEqual(
@@ -178,9 +187,7 @@ class TestSignalFusion(unittest.TestCase):
     def test_invalidated_zone_is_rejected(self):
 
         result = evaluate_signal(
-            make_zone(
-                status="INVALIDATED",
-            ),
+            make_zone(status="INVALIDATED"),
             make_context(),
         )
 
@@ -197,9 +204,7 @@ class TestSignalFusion(unittest.TestCase):
     def test_expired_zone_is_rejected(self):
 
         result = evaluate_signal(
-            make_zone(
-                status="EXPIRED",
-            ),
+            make_zone(status="EXPIRED"),
             make_context(),
         )
 
@@ -211,7 +216,6 @@ class TestSignalFusion(unittest.TestCase):
     def test_wrong_structure_direction_is_rejected(self):
 
         context = make_context()
-
         context["m5_structure_event"] = "CHOCH_BEAR"
 
         result = evaluate_signal(
@@ -232,7 +236,6 @@ class TestSignalFusion(unittest.TestCase):
     def test_reversal_without_liquidity_is_rejected(self):
 
         context = make_context()
-
         context["liquidity_events"] = []
 
         result = evaluate_signal(
@@ -253,7 +256,6 @@ class TestSignalFusion(unittest.TestCase):
     def test_unclosed_candles_are_rejected(self):
 
         context = make_context()
-
         context["candles_closed"] = False
 
         with self.assertRaises(ValueError):
@@ -285,25 +287,6 @@ class TestSignalFusion(unittest.TestCase):
                 make_zone(),
                 make_context(),
                 minimum_score=150,
-            )
-
-    def test_future_confirmation_is_rejected(self):
-
-        context = make_context()
-
-        context["m5_confirmation_timestamp"] = (
-            "2026-01-05T11:00:00+00:00"
-        )
-
-        context["evaluation_timestamp"] = (
-            "2026-01-05T10:30:00+00:00"
-        )
-
-        with self.assertRaises(ValueError):
-
-            evaluate_signal(
-                make_zone(),
-                context,
             )
 
     def test_score_is_not_probability(self):
@@ -348,12 +331,8 @@ class TestSignalFusion(unittest.TestCase):
     def test_multiple_zones_are_sorted(self):
 
         zones = [
-            make_zone(
-                quality_score=70,
-            ),
-            make_zone(
-                quality_score=100,
-            ),
+            make_zone(quality_score=70),
+            make_zone(quality_score=100),
         ]
 
         results = evaluate_zones(
@@ -361,15 +340,216 @@ class TestSignalFusion(unittest.TestCase):
             make_context(),
         )
 
-        self.assertEqual(
-            len(results),
-            2,
-        )
+        self.assertEqual(len(results), 2)
 
         self.assertGreaterEqual(
             results[0]["fusion_score"],
             results[1]["fusion_score"],
         )
+
+    # ================================================
+    # STRICT LIQUIDITY CONFIRMATION TESTS
+    # ================================================
+
+    def test_unconfirmed_liquidity_event_is_rejected(self):
+
+        context = make_context()
+
+        context["liquidity_events"][0][
+            "confirmation_status"
+        ] = "PENDING"
+
+        result = evaluate_signal(
+            make_zone(),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "LIQUIDITY_NOT_CONFIRMED",
+            result["reasons"],
+        )
+
+    def test_missing_liquidity_confirmation_timestamp(self):
+
+        context = make_context()
+
+        del context["liquidity_events"][0][
+            "confirmation_timestamp"
+        ]
+
+        result = evaluate_signal(
+            make_zone(),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "INVALID_CONFIRMATION_TIMESTAMP",
+            result["reasons"],
+        )
+
+    def test_mismatched_confirmation_timestamps(self):
+
+        context = make_context()
+
+        context["m5_confirmation_timestamp"] = (
+            "2026-01-05T10:25:00+00:00"
+        )
+
+        result = evaluate_signal(
+            make_zone(),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "M5_CONFIRMATION_TIMESTAMP_MISMATCH",
+            result["reasons"],
+        )
+
+    def test_confirmation_before_m15_close_is_rejected(self):
+
+        context = make_context()
+
+        context["liquidity_events"][0][
+            "confirmation_timestamp"
+        ] = "2026-01-05T10:10:00+00:00"
+
+        context["m5_confirmation_timestamp"] = (
+            "2026-01-05T10:10:00+00:00"
+        )
+
+        result = evaluate_signal(
+            make_zone(),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "CONFIRMATION_BEFORE_M15_CLOSE",
+            result["reasons"],
+        )
+
+    def test_future_liquidity_confirmation_is_rejected(self):
+
+        context = make_context()
+
+        context["liquidity_events"][0][
+            "confirmation_timestamp"
+        ] = "2026-01-05T10:35:00+00:00"
+
+        context["m5_confirmation_timestamp"] = (
+            "2026-01-05T10:35:00+00:00"
+        )
+
+        result = evaluate_signal(
+            make_zone(),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "FUTURE_M5_CONFIRMATION",
+            result["reasons"],
+        )
+
+    def test_liquidity_structure_mismatch_is_rejected(self):
+
+        context = make_context()
+
+        context["liquidity_events"][0][
+            "confirmation_event"
+        ] = "CHOCH_BEAR"
+
+        result = evaluate_signal(
+            make_zone("DEMAND"),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "LIQUIDITY_STRUCTURE_MISMATCH",
+            result["reasons"],
+        )
+
+    def test_missing_liquidity_structure_event_is_rejected(self):
+
+        context = make_context()
+
+        del context["liquidity_events"][0][
+            "confirmation_event"
+        ]
+
+        result = evaluate_signal(
+            make_zone(),
+            context,
+        )
+
+        self.assertFalse(result["liquidity_confirmed"])
+
+        self.assertIn(
+            "MISSING_LIQUIDITY_STRUCTURE_EVENT",
+            result["reasons"],
+        )
+
+    def test_valid_liquidity_confirmation_timestamp_is_returned(self):
+
+        result = evaluate_signal(
+            make_zone(),
+            make_context(),
+        )
+
+        self.assertEqual(
+            result["liquidity_confirmation_timestamp"],
+            "2026-01-05T10:20:00+00:00",
+        )
+
+    # ================================================
+    # CONTINUATION TIMESTAMP TESTS
+    # ================================================
+
+    def test_continuation_missing_confirmation_timestamp(self):
+
+        context = make_context(
+            setup_type="CONTINUATION",
+        )
+
+        context["m5_confirmation_timestamp"] = None
+
+        with self.assertRaises(ValueError):
+
+            evaluate_signal(
+                make_zone(),
+                context,
+            )
+
+    def test_continuation_future_confirmation_is_rejected(self):
+
+        context = make_context(
+            setup_type="CONTINUATION",
+        )
+
+        context["m5_confirmation_timestamp"] = (
+            "2026-01-05T10:35:00+00:00"
+        )
+
+        context["evaluation_timestamp"] = (
+            "2026-01-05T10:30:00+00:00"
+        )
+
+        with self.assertRaises(ValueError):
+
+            evaluate_signal(
+                make_zone(),
+                context,
+            )
 
 
 if __name__ == "__main__":
