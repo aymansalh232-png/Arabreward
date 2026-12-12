@@ -1,4 +1,4 @@
-"""backtest_sd.py - Mean Reversion v4 backtest."""
+"""backtest_sd.py - Mean Reversion v5 (Next-Candle Entry, Clean R:R)."""
 from __future__ import annotations
 
 import argparse
@@ -19,6 +19,8 @@ MIN_LOT = 0.01
 MAX_LOT = 0.10
 MAX_TRADES_PER_DAY = 2
 COMMISSION_PER_LOT = 6.0
+SL_ATR_MULT = 1.5
+TP_ATR_MULT = 3.0    # R:R = 2.0 نظيف
 
 
 class Position:
@@ -31,7 +33,6 @@ class Position:
         self.lot = lot
         self.exit_price = None
         self.exit_reason = None
-        self.pnl = 0.0
 
 
 def calc_pnl(side, entry, exit_price, lot):
@@ -43,10 +44,9 @@ def calc_pnl(side, entry, exit_price, lot):
 def calc_lot(entry, sl, spread, slippage):
     risk = abs(entry - sl)
     if risk <= 0: return 0.0
-    risk_pips = risk / PIP_SIZE + spread + slippage
+    risk_pips = risk / PIP_SIZE + slippage  # spread already in entry
     if risk_pips > 60: return 0.0
-    rpl = risk_pips * 10.0
-    lot = MAX_RISK_USD / rpl
+    lot = MAX_RISK_USD / (risk_pips * 10.0)
     lot = int(lot * 100) / 100.0
     if lot < MIN_LOT: return 0.0
     return min(lot, MAX_LOT)
@@ -74,6 +74,7 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     peak = 100.0
     max_dd = 0.0
     open_pos = None
+    pending_sig = None
     trades_today = defaultdict(int)
 
     stats = {
@@ -88,6 +89,7 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     for i, m5_row in enumerate(m5_rows):
         if i % 20000 == 0 and i > 0:
             print(f"  ... candle {i}/{len(m5_rows)} ...")
+
         if m5_row.get("ema_200") is None or m5_row.get("atr_14") is None:
             continue
 
@@ -97,10 +99,31 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
         month = dt.strftime("%Y-%m")
         hour = dt.hour
         close = m5_row["close"]
+        m5_open = m5_row["open"]
 
         if balance < 20.0:
             break
 
+        # 1. تنفيذ إشارة معلقة (عند فتح هذه الشمعة)
+        if pending_sig is not None and open_pos is None:
+            lot = calc_lot(
+                pending_sig["entry_actual"],
+                pending_sig["sl"],
+                SPREAD_PIPS, SLIPPAGE_PIPS,
+            )
+            if lot > 0:
+                open_pos = Position(
+                    pending_sig["signal"],
+                    pending_sig["entry_actual"],
+                    pending_sig["sl"],
+                    pending_sig["tp"],
+                    m5_row["timestamp_utc"],
+                    lot,
+                )
+                trades_today[day] += 1
+            pending_sig = None
+
+        # 2. إدارة الصفقة المفتوحة (محاكاة M1)
         if open_pos is not None:
             i_s = bisect_left(m1_epochs, epoch - 300)
             i_e = bisect_right(m1_epochs, epoch)
@@ -124,7 +147,8 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
                         open_pos.exit_price = open_pos.tp - spread
                         open_pos.exit_reason = "TAKE_PROFIT"
                         break
-            if not open_pos.exit_reason and hour >= 18:
+
+            if not open_pos.exit_reason and hour >= 21:
                 open_pos.exit_price = close
                 open_pos.exit_reason = "TIME_EXIT"
 
@@ -149,8 +173,13 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
         dd = peak - balance
         if dd > max_dd: max_dd = dd
 
-        if open_pos is not None: continue
-        if trades_today[day] >= MAX_TRADES_PER_DAY: continue
+        # 3. إشارة جديدة → جدولة للشمعة التالية
+        if open_pos is not None or pending_sig is not None:
+            continue
+        if trades_today[day] >= MAX_TRADES_PER_DAY:
+            continue
+        if i + 1 >= len(m5_rows):
+            break
 
         h1_idx = bisect_right(h1_epochs, epoch) - 1
         if h1_idx < 0: continue
@@ -162,12 +191,23 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
         if sig is None:
             continue
 
-        lot = calc_lot(sig["entry"], sig["sl"], SPREAD_PIPS, SLIPPAGE_PIPS)
-        if lot <= 0: continue
+        # حساب SL/TP من سعر الدخول الفعلي (فتح الشمعة التالية + تكاليف)
+        next_open = m5_rows[i + 1]["open"]
+        atr = sig["atr"]
+        if sig["signal"] == "BUY":
+            entry_actual = next_open + spread + slippage
+            sl = entry_actual - SL_ATR_MULT * atr
+            tp = entry_actual + TP_ATR_MULT * atr
+        else:
+            entry_actual = next_open - slippage
+            sl = entry_actual + SL_ATR_MULT * atr
+            tp = entry_actual - TP_ATR_MULT * atr
 
-        entry_adj = sig["entry"] + spread + slippage if sig["signal"] == "BUY" else sig["entry"] - slippage
-        open_pos = Position(sig["signal"], entry_adj, sig["sl"], sig["tp"], m5_row["timestamp_utc"], lot)
-        trades_today[day] += 1
+        pending_sig = {
+            "signal": sig["signal"],
+            "entry_actual": entry_actual,
+            "sl": sl, "tp": tp, "atr": atr,
+        }
 
     n = stats["total"]["n"]
     w = stats["total"]["w"]
@@ -175,7 +215,7 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     pf = (stats["total"]["gp"] / stats["total"]["gl"]) if stats["total"]["gl"] > 0 else float("inf")
 
     print("\n" + "=" * 75)
-    print("MEAN REVERSION v4 (FIXED) - RESULTS")
+    print("MEAN REVERSION v5 (CLEAN R:R, NEXT-CANDLE ENTRY)")
     print("=" * 75)
     print(f"  Trades: {n}   wins: {w}   losses: {n - w}")
     print(f"  Win rate: {wr:.2f}%")
@@ -200,7 +240,7 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     for r, c in stats["exit_reason"].items():
         print(f"    {r:20s} n={c}")
 
-    print("\n  Rejection counters (why signals were blocked):")
+    print("\n  Rejection counters:")
     for k, v in sorted(counters.items(), key=lambda x: -x[1]):
         print(f"    {k:30s} {v}")
 
