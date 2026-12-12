@@ -5,16 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Iterable
 from datetime import datetime, timedelta
 
-from supply_demand.liquidity_levels import (
-    detect_liquidity_levels,
-)
+from supply_demand.liquidity_levels import detect_liquidity_levels
 from supply_demand.liquidity_sweep import (
     detect_liquidity_sweeps,
     confirm_liquidity_sweeps,
 )
-from supply_demand.liquidity_scoring import (
-    score_liquidity_sweep,
-)
+from supply_demand.liquidity_scoring import score_liquidity_sweep
 
 
 def _parse_time(value):
@@ -41,6 +37,87 @@ def _validate_context(context):
     return dict(context)
 
 
+def _level_identity(level):
+    return (
+        str(level.get("type", "UNKNOWN")),
+        str(level.get("side", "")),
+        round(float(level["level"]), 7),
+    )
+
+
+def _attach_active_levels(rows, max_age=50):
+    """Make previously confirmed liquidity levels available
+    to subsequent candles, never to their own confirmation candle.
+    """
+
+    active_buy = []
+    active_sell = []
+    prepared = []
+
+    for index, source in enumerate(rows):
+
+        row = dict(source)
+
+        # Remove levels older than the allowed lookback.
+        active_buy = [
+            item for item in active_buy
+            if index - item["index"] <= max_age
+        ]
+
+        active_sell = [
+            item for item in active_sell
+            if index - item["index"] <= max_age
+        ]
+
+        current_buy = list(row.get("buy_side_liquidity") or [])
+        current_sell = list(row.get("sell_side_liquidity") or [])
+
+        # Add levels confirmed on earlier candles.
+        buy_levels = [
+            dict(item["level"])
+            for item in active_buy
+        ]
+
+        sell_levels = [
+            dict(item["level"])
+            for item in active_sell
+        ]
+
+        # Preserve current session PDH/PDL.
+        buy_levels.extend(current_buy)
+        sell_levels.extend(current_sell)
+
+        # Remove duplicate levels.
+        unique_buy = {}
+        for level in buy_levels:
+            unique_buy[_level_identity(level)] = level
+
+        unique_sell = {}
+        for level in sell_levels:
+            unique_sell[_level_identity(level)] = level
+
+        row["buy_side_liquidity"] = list(unique_buy.values())
+        row["sell_side_liquidity"] = list(unique_sell.values())
+
+        prepared.append(row)
+
+        # Publish newly confirmed levels only AFTER processing
+        # the current candle, preventing same-candle lookahead.
+        for level in current_buy:
+            active_buy.append({
+                "index": index,
+                "level": dict(level),
+            })
+
+        for level in current_sell:
+            active_sell.append({
+                "index": index,
+                "level": dict(level),
+            })
+
+    return prepared
+
+
 def analyze_liquidity(
     m15_rows: Iterable[Mapping],
     m5_rows: Iterable[Mapping],
@@ -51,17 +128,7 @@ def analyze_liquidity(
     buffer_pips=0.5,
     max_confirmation_minutes=60,
 ):
-    """Run the complete liquidity analysis pipeline.
-
-    Input:
-        M15 rows must contain confirmed market structure.
-        M5 rows must contain confirmed BOS/CHOCH events.
-
-    Output:
-        One result per detected liquidity sweep.
-
-    This engine never opens or manages trades.
-    """
+    """Run the complete non-repainting liquidity pipeline."""
 
     if (
         isinstance(minimum_candidate_score, bool)
@@ -77,20 +144,26 @@ def analyze_liquidity(
     m15_rows = list(m15_rows)
     m5_rows = list(m5_rows)
 
-    # 1. Detect liquidity levels.
+    if not m15_rows:
+        return []
+
+    # 1. Detect confirmed liquidity levels.
     levels = detect_liquidity_levels(
         m15_rows,
         pip_size=pip_size,
     )
 
-    # 2. Detect sweeps and rejection quality.
+    # 2. Carry previous confirmed levels forward.
+    levels = _attach_active_levels(levels)
+
+    # 3. Detect sweeps against active levels.
     detected = detect_liquidity_sweeps(
         levels,
         pip_size=pip_size,
         buffer_pips=buffer_pips,
     )
 
-    # 3. Confirm valid sweeps using subsequent M5 structure.
+    # 4. Confirm sweeps using subsequent M5 structure.
     confirmed = confirm_liquidity_sweeps(
         detected,
         m5_rows,
@@ -98,7 +171,6 @@ def analyze_liquidity(
     )
 
     results = []
-
     latest_m5_close = None
 
     if m5_rows:
@@ -113,10 +185,6 @@ def analyze_liquidity(
 
             event = dict(sweep)
 
-            timestamp = _parse_time(
-                event["sweep_timestamp"]
-            )
-
             result = {
                 "timestamp": event["sweep_timestamp"],
                 "level": event["level"],
@@ -127,9 +195,7 @@ def analyze_liquidity(
                 "close_position": event["close_position"],
                 "rejection_valid": event["rejection_valid"],
                 "confirmation_status": event["confirmation_status"],
-                "confirmation_event": event.get(
-                    "confirmation_event"
-                ),
+                "confirmation_event": event.get("confirmation_event"),
                 "confirmation_timestamp": event.get(
                     "confirmation_timestamp"
                 ),
@@ -139,18 +205,15 @@ def analyze_liquidity(
                 "status": None,
             }
 
-            # Rejection must be valid before M5 confirmation.
             if not event["rejection_valid"]:
                 result["status"] = "REJECTION_INVALID"
                 results.append(result)
                 continue
 
-            # Confirmed M5 structure.
             if event["confirmation_status"] == "CONFIRMED":
 
                 score_context = dict(context)
 
-                # Prefer ATR from the actual M15 sweep candle.
                 if row.get("atr") is not None:
                     score_context["atr"] = row["atr"]
 
@@ -169,16 +232,18 @@ def analyze_liquidity(
                 result["grade"] = score["grade"]
                 result["components"] = score["components"]
 
-                if score["score"] >= minimum_candidate_score:
-                    result["status"] = "CONFIRMED_CANDIDATE"
-                else:
-                    result["status"] = "CONFIRMED_LOW_SCORE"
+                result["status"] = (
+                    "CONFIRMED_CANDIDATE"
+                    if score["score"] >= minimum_candidate_score
+                    else "CONFIRMED_LOW_SCORE"
+                )
 
                 results.append(result)
                 continue
 
-            # No M5 confirmation yet.
-            deadline = timestamp + timedelta(
+            sweep_time = _parse_time(event["sweep_timestamp"])
+
+            deadline = sweep_time + timedelta(
                 minutes=15 + max_confirmation_minutes
             )
 
