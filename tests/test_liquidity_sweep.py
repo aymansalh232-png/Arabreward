@@ -132,7 +132,7 @@ class TestLiquiditySweep(unittest.TestCase):
             "open": 1.1040,
             "high": 1.1060,
             "low": 1.1035,
-            "close": 1.1055,
+            "close": 1.1049,
             "buy_side_liquidity": [{
                 "level": 1.1050,
             }],
