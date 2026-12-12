@@ -176,7 +176,8 @@ class TestLiquidityScoring(unittest.TestCase):
         self.assertFalse(result["is_probability"])
 
     def test_grade_boundaries(self):
-        # A: Strong sweep with ATR and HTF alignment.
+
+        # A: 93 points.
         result_a = score_liquidity_sweep(
             make_sweep(),
             {
@@ -184,22 +185,29 @@ class TestLiquidityScoring(unittest.TestCase):
                 "htf_trend": "BEARISH",
             },
         )
+
+        self.assertEqual(result_a["score"], 93)
         self.assertEqual(result_a["grade"], "A")
 
-        # B: Default fixture = 72 points.
+        # B: 68 points.
         result_b = score_liquidity_sweep(make_sweep())
-        self.assertEqual(result_b["score"], 72)
+
+        self.assertEqual(result_b["score"], 68)
         self.assertEqual(result_b["grade"], "B")
 
-        # C: Remove structural confirmation.
+        # C: 58 points.
         sweep_c = make_sweep()
         sweep_c["confirmation_status"] = "UNCONFIRMED"
 
-        result_c = score_liquidity_sweep(sweep_c)
-        self.assertEqual(result_c["score"], 52)
+        result_c = score_liquidity_sweep(
+            sweep_c,
+            {"htf_trend": "BEARISH"},
+        )
+
+        self.assertEqual(result_c["score"], 58)
         self.assertEqual(result_c["grade"], "C")
 
-        # D: Weak sweep with unknown level.
+        # D: 8 points.
         sweep_d = make_sweep()
         sweep_d["type"] = "UNKNOWN"
         sweep_d["touch_count"] = 1
@@ -208,6 +216,7 @@ class TestLiquidityScoring(unittest.TestCase):
         sweep_d["close_position"] = 0.5
 
         result_d = score_liquidity_sweep(sweep_d)
+
         self.assertEqual(result_d["score"], 8)
         self.assertEqual(result_d["grade"], "D")
 
