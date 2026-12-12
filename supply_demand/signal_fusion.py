@@ -1,31 +1,28 @@
 """
 AYMAN SIGNAL FUSION ENGINE
-Version 1.0
+Version 1.1
 
 Combines:
 - Supply & Demand zones
 - Zone lifecycle
 - Higher timeframe alignment
-- Liquidity sweep analysis
+- Confirmed liquidity sweeps
 - M5 market structure confirmation
 
-This module generates qualified candidates only.
-It does NOT execute trades.
+This module generates candidates only.
+It never executes trades.
 
-All input candles must be CLOSED candles.
-No future data is allowed.
+All timestamps are timezone-aware.
+All candles must be closed.
+No lookahead is allowed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import isfinite
 
-
-# =====================================================
-# CONFIGURATION
-# =====================================================
 
 WEIGHTS = {
     "zone_quality": 25,
@@ -141,23 +138,22 @@ def _direction(value):
 def _validate_zone(zone):
 
     if not isinstance(zone, Mapping):
-        if not hasattr(zone, "zone_type"):
-            raise ValueError("Invalid zone object")
+        raise ValueError("Zone must be a mapping")
 
     zone_type = str(
-        _get(zone, "zone_type", "")
+        zone.get("zone_type", "")
     ).upper()
 
     if zone_type not in ("DEMAND", "SUPPLY"):
         raise ValueError("Invalid zone type")
 
     zone_low = _number(
-        _get(zone, "zone_low"),
+        zone.get("zone_low"),
         "zone_low",
     )
 
     zone_high = _number(
-        _get(zone, "zone_high"),
+        zone.get("zone_high"),
         "zone_high",
     )
 
@@ -165,59 +161,60 @@ def _validate_zone(zone):
         raise ValueError("Invalid zone boundaries")
 
     status = str(
-        _get(zone, "status", "")
+        zone.get("status", "")
     ).upper()
 
     if status not in VALID_ZONE_STATUSES:
         raise ValueError("Invalid zone status")
 
-    direction = (
-        "BULLISH"
-        if zone_type == "DEMAND"
-        else "BEARISH"
+    retest_count = _number(
+        zone.get("retest_count", 0),
+        "retest_count",
+        0,
     )
 
+    if not retest_count.is_integer():
+        raise ValueError("retest_count must be an integer")
+
     return {
-        "zone_id": _get(zone, "zone_id"),
+        "zone_id": zone.get("zone_id"),
         "zone_type": zone_type,
-        "direction": direction,
+        "direction": (
+            "BULLISH"
+            if zone_type == "DEMAND"
+            else "BEARISH"
+        ),
         "zone_low": zone_low,
         "zone_high": zone_high,
         "status": status,
-        "is_fresh": bool(
-            _get(zone, "is_fresh", False)
-        ),
-        "retest_count": int(
-            _get(zone, "retest_count", 0) or 0
-        ),
+        "is_fresh": bool(zone.get("is_fresh", False)),
+        "retest_count": int(retest_count),
         "mitigation_ratio": _number(
-            _get(zone, "mitigation_ratio", 0),
+            zone.get("mitigation_ratio", 0),
             "mitigation_ratio",
             0,
             1,
         ),
         "quality_score": _number(
-            _get(
-                zone,
+            zone.get(
                 "quality_score",
-                _get(zone, "departure_strength", 0),
+                zone.get("departure_strength", 0),
             ),
             "quality_score",
             0,
             100,
         ),
         "timeframe": str(
-            _get(zone, "timeframe", "M15")
+            zone.get("timeframe", "M15")
         ).upper(),
     }
 
 
 # =====================================================
-# ZONE SCORING
+# SCORING
 # =====================================================
 
 def _score_zone_quality(zone):
-
     return zone["quality_score"]
 
 
@@ -225,10 +222,11 @@ def _score_freshness(zone):
 
     status = zone["status"]
 
-    if status in ("INVALIDATED", "EXPIRED"):
-        return 0
-
-    if status == "FULLY_MITIGATED":
+    if status in (
+        "INVALIDATED",
+        "EXPIRED",
+        "FULLY_MITIGATED",
+    ):
         return 0
 
     if zone["is_fresh"] and zone["retest_count"] == 0:
@@ -246,10 +244,6 @@ def _score_freshness(zone):
     return max(0, min(100, score))
 
 
-# =====================================================
-# HIGHER TIMEFRAME ALIGNMENT
-# =====================================================
-
 def _score_htf(direction, h4_trend, h1_trend):
 
     score = 0
@@ -263,61 +257,12 @@ def _score_htf(direction, h4_trend, h1_trend):
     return score
 
 
-# =====================================================
-# LIQUIDITY QUALITY
-# =====================================================
-
-def _find_liquidity_event(events, direction):
-
-    for event in events:
-
-        if not isinstance(event, Mapping):
-            continue
-
-        status = event.get("status")
-
-        if status != "CONFIRMED_CANDIDATE":
-            continue
-
-        sweep_direction = event.get("sweep_direction")
-
-        if sweep_direction == direction:
-            return event
-
-    return None
-
-
-def _score_liquidity(event):
-
-    if event is None:
-        return 0
-
-    score = event.get("score")
-
-    if score is None:
-        return 0
-
-    return _number(
-        score,
-        "liquidity score",
-        0,
-        100,
-    )
-
-
-# =====================================================
-# STRUCTURE CONFIRMATION
-# =====================================================
-
 def _score_structure(direction, event):
 
     if event is None:
         return 0
 
     event = str(event).upper().strip()
-
-    if event not in VALID_STRUCTURE_EVENTS:
-        return 0
 
     valid = {
         "BULLISH": ("BOS_BULL", "CHOCH_BULL"),
@@ -327,31 +272,144 @@ def _score_structure(direction, event):
     return 100 if event in valid[direction] else 0
 
 
-# =====================================================
-# PRICE LOCATION
-# =====================================================
-
 def _score_price_location(zone, current_price):
 
     low = zone["zone_low"]
     high = zone["zone_high"]
 
-    if current_price < low or current_price > high:
+    if not low <= current_price <= high:
         return 0
 
-    height = high - low
+    position = (current_price - low) / (high - low)
 
-    if height <= 0:
-        return 0
-
-    position = (current_price - low) / height
-
-    # Demand: deeper inside the zone is preferred.
     if zone["zone_type"] == "DEMAND":
-        return max(0, min(100, (1 - position) * 100))
+        return (1 - position) * 100
 
-    # Supply: deeper inside the zone is preferred.
-    return max(0, min(100, position * 100))
+    return position * 100
+
+
+# =====================================================
+# STRICT LIQUIDITY VALIDATION
+# =====================================================
+
+def _validate_liquidity_event(
+    event,
+    direction,
+    structure_event,
+    context,
+):
+    """
+    Validate the actual liquidity event.
+
+    Required:
+    - CONFIRMED_CANDIDATE status
+    - CONFIRMED confirmation status
+    - Correct sweep direction
+    - Valid M15 sweep open timestamp
+    - Actual M5 confirmation timestamp
+    - Matching context M5 timestamp
+    - Matching M5 structure event
+    - Confirmation strictly after M15 close
+    - Confirmation not after evaluation time
+    """
+
+    if not isinstance(event, Mapping):
+        return False, "INVALID_LIQUIDITY_EVENT"
+
+    if event.get("status") != "CONFIRMED_CANDIDATE":
+        return False, "LIQUIDITY_NOT_QUALIFIED"
+
+    if event.get("confirmation_status") != "CONFIRMED":
+        return False, "LIQUIDITY_NOT_CONFIRMED"
+
+    if event.get("sweep_direction") != direction:
+        return False, "WRONG_LIQUIDITY_DIRECTION"
+
+    event_structure = str(
+        event.get("confirmation_event", "")
+    ).upper().strip()
+
+    if event_structure not in VALID_STRUCTURE_EVENTS:
+        return False, "MISSING_LIQUIDITY_STRUCTURE_EVENT"
+
+    if event_structure != str(
+        structure_event or ""
+    ).upper().strip():
+        return False, "LIQUIDITY_STRUCTURE_MISMATCH"
+
+    try:
+        sweep_open = _timestamp(event.get("timestamp"))
+        actual_confirmation = _timestamp(
+            event.get("confirmation_timestamp")
+        )
+
+        context_confirmation = _timestamp(
+            context.get("m5_confirmation_timestamp")
+        )
+
+        evaluation_time = _timestamp(
+            context.get("evaluation_timestamp")
+        )
+
+    except ValueError:
+        return False, "INVALID_CONFIRMATION_TIMESTAMP"
+
+    # M15 timestamp is candle OPEN time.
+    sweep_close = sweep_open + timedelta(minutes=15)
+
+    # Confirmation must occur after M15 candle closes.
+    if actual_confirmation <= sweep_close:
+        return False, "CONFIRMATION_BEFORE_M15_CLOSE"
+
+    # Context and liquidity engine must report same M5 close.
+    if actual_confirmation != context_confirmation:
+        return False, "M5_CONFIRMATION_TIMESTAMP_MISMATCH"
+
+    # Confirmation cannot be in the future.
+    if actual_confirmation > evaluation_time:
+        return False, "FUTURE_M5_CONFIRMATION"
+
+    # The evaluation time cannot precede the M15 close.
+    if evaluation_time < sweep_close:
+        return False, "INVALID_EVALUATION_TIME"
+
+    return True, None
+
+
+def _find_valid_liquidity_event(
+    events,
+    direction,
+    structure_event,
+    context,
+):
+
+    errors = []
+
+    for event in events:
+
+        if not isinstance(event, Mapping):
+            continue
+
+        if event.get("sweep_direction") != direction:
+            continue
+
+        valid, reason = _validate_liquidity_event(
+            event,
+            direction,
+            structure_event,
+            context,
+        )
+
+        if valid:
+            return event, None
+
+        if reason:
+            errors.append(reason)
+
+    if errors:
+        return None, errors[0]
+
+    return None, "MISSING_VALID_LIQUIDITY_SWEEP"
 
 
 # =====================================================
@@ -383,19 +441,19 @@ def _hard_filters(
     if direction == "BEARISH" and zone["zone_type"] != "SUPPLY":
         reasons.append("WRONG_ZONE_TYPE")
 
-    if current_price < zone["zone_low"] or current_price > zone["zone_high"]:
+    if not zone["zone_low"] <= current_price <= zone["zone_high"]:
         reasons.append("PRICE_OUTSIDE_ZONE")
+
+    valid_events = {
+        "BULLISH": ("BOS_BULL", "CHOCH_BULL"),
+        "BEARISH": ("BOS_BEAR", "CHOCH_BEAR"),
+    }
 
     if structure_event is None:
         reasons.append("MISSING_M5_CONFIRMATION")
-    else:
-        valid_events = {
-            "BULLISH": ("BOS_BULL", "CHOCH_BULL"),
-            "BEARISH": ("BOS_BEAR", "CHOCH_BEAR"),
-        }
 
-        if str(structure_event).upper() not in valid_events[direction]:
-            reasons.append("WRONG_M5_DIRECTION")
+    elif str(structure_event).upper().strip() not in valid_events[direction]:
+        reasons.append("WRONG_M5_DIRECTION")
 
     if setup_type == "REVERSAL":
 
@@ -414,7 +472,7 @@ def _hard_filters(
 
 
 # =====================================================
-# MAIN FUSION ENGINE
+# MAIN ENGINE
 # =====================================================
 
 def evaluate_signal(
@@ -423,25 +481,6 @@ def evaluate_signal(
     *,
     minimum_score=MINIMUM_SCORE,
 ):
-    """
-    Evaluate one zone and produce a qualified candidate.
-
-    Required context:
-        h4_trend
-        h1_trend
-        current_price
-        m5_structure_event
-
-    Optional:
-        setup_type: REVERSAL or CONTINUATION
-        liquidity_events: list from analyze_liquidity()
-        evaluation_timestamp: timezone-aware timestamp
-        m5_confirmation_timestamp: timestamp of M5 candle close
-        m15_sweep_close_timestamp: timestamp of M15 sweep candle close
-        candles_closed: bool
-
-    This function never executes a trade.
-    """
 
     if not isinstance(context, Mapping):
         raise ValueError("context must be a mapping")
@@ -476,124 +515,92 @@ def evaluate_signal(
 
     direction = normalized_zone["direction"]
 
-    liquidity_events = context.get(
-        "liquidity_events",
-        [],
-    )
-
-    if not isinstance(liquidity_events, Iterable) or isinstance(
-        liquidity_events, (str, bytes, Mapping)
-    ):
-        raise ValueError("liquidity_events must be iterable")
-
-    liquidity_event = _find_liquidity_event(
-        liquidity_events,
-        direction,
-    )
-
-    # -------------------------------------------------
-    # Closed candle and timestamp checks
-    # -------------------------------------------------
-
     if context.get("candles_closed") is not True:
         raise ValueError("Only closed candles are allowed")
 
-    confirmation_time = context.get(
-        "m5_confirmation_timestamp"
-    )
-
-    if confirmation_time is not None:
-        confirmation_time = _timestamp(confirmation_time)
-
-    sweep_close = None
-
-    if liquidity_event is not None:
-
-        sweep_timestamp = liquidity_event.get("timestamp")
-
-        if sweep_timestamp is not None:
-            sweep_close = _timestamp(sweep_timestamp)
-
-            # Liquidity timestamps refer to M15 candle OPEN.
-            from datetime import timedelta
-
-            sweep_close = sweep_close + timedelta(minutes=15)
+    liquidity_events = context.get("liquidity_events", [])
 
     if (
-        confirmation_time is not None
-        and sweep_close is not None
-        and confirmation_time <= sweep_close
+        not isinstance(liquidity_events, Iterable)
+        or isinstance(liquidity_events, (str, bytes, Mapping))
     ):
-        liquidity_event = None
+        raise ValueError("liquidity_events must be iterable")
 
-    evaluation_timestamp = context.get(
-        "evaluation_timestamp"
-    )
+    liquidity_event = None
+    liquidity_error = None
 
-    if evaluation_timestamp is not None:
-        evaluation_timestamp = _timestamp(
-            evaluation_timestamp
+    if setup_type == "REVERSAL":
+
+        liquidity_event, liquidity_error = (
+            _find_valid_liquidity_event(
+                liquidity_events,
+                direction,
+                structure_event,
+                context,
+            )
         )
 
-        if (
-            confirmation_time is not None
-            and confirmation_time > evaluation_timestamp
-        ):
-            raise ValueError(
-                "Future M5 confirmation is not allowed"
+    elif setup_type == "CONTINUATION":
+
+        # Continuation still requires a valid closed M5 confirmation
+        # and a valid evaluation timestamp.
+        try:
+            confirmation_time = _timestamp(
+                context.get("m5_confirmation_timestamp")
+            )
+            evaluation_time = _timestamp(
+                context.get("evaluation_timestamp")
             )
 
-    # -------------------------------------------------
-    # Score components
-    # -------------------------------------------------
+            if confirmation_time > evaluation_time:
+                raise ValueError(
+                    "Future M5 confirmation is not allowed"
+                )
 
-    zone_quality = _score_zone_quality(
-        normalized_zone
-    )
-
-    freshness = _score_freshness(
-        normalized_zone
-    )
-
-    htf_alignment = _score_htf(
-        direction,
-        h4_trend,
-        h1_trend,
-    )
-
-    liquidity_quality = _score_liquidity(
-        liquidity_event
-    )
-
-    structure_confirmation = _score_structure(
-        direction,
-        structure_event,
-    )
-
-    price_location = _score_price_location(
-        normalized_zone,
-        current_price,
-    )
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid continuation confirmation: {exc}"
+            ) from exc
 
     components = {
-        "zone_quality": zone_quality,
-        "zone_freshness": freshness,
-        "htf_alignment": htf_alignment,
-        "liquidity_quality": liquidity_quality,
-        "structure_confirmation": structure_confirmation,
-        "price_location": price_location,
+        "zone_quality": _score_zone_quality(
+            normalized_zone
+        ),
+        "zone_freshness": _score_freshness(
+            normalized_zone
+        ),
+        "htf_alignment": _score_htf(
+            direction,
+            h4_trend,
+            h1_trend,
+        ),
+        "liquidity_quality": (
+            _number(
+                liquidity_event.get("score"),
+                "liquidity score",
+                0,
+                100,
+            )
+            if liquidity_event is not None
+            else 0
+        ),
+        "structure_confirmation": _score_structure(
+            direction,
+            structure_event,
+        ),
+        "price_location": _score_price_location(
+            normalized_zone,
+            current_price,
+        ),
     }
 
-    total = sum(
-        components[name] * WEIGHTS[name] / 100
-        for name in WEIGHTS
+    total = round(
+        sum(
+            components[name] * WEIGHTS[name] / 100
+            for name in WEIGHTS
+        ),
+        2,
     )
-
-    total = round(total, 2)
-
-    # -------------------------------------------------
-    # Mandatory filters
-    # -------------------------------------------------
 
     reasons = _hard_filters(
         normalized_zone,
@@ -606,69 +613,56 @@ def evaluate_signal(
         current_price,
     )
 
+    if liquidity_error and setup_type == "REVERSAL":
+        if liquidity_error not in reasons:
+            reasons.append(liquidity_error)
+
     if total < minimum_score:
         reasons.append("SCORE_BELOW_THRESHOLD")
 
     qualified = len(reasons) == 0
 
-    # -------------------------------------------------
-    # Result
-    # -------------------------------------------------
-
     if total >= 85:
         grade = "A"
-
     elif total >= 75:
         grade = "B"
-
     elif total >= 65:
         grade = "C"
-
     else:
         grade = "D"
 
     return {
         "zone_id": normalized_zone["zone_id"],
         "symbol": context.get("symbol", "EURUSD"),
-
         "setup_type": setup_type,
         "direction": direction,
-
         "zone_type": normalized_zone["zone_type"],
         "zone_timeframe": normalized_zone["timeframe"],
-
         "zone_status": normalized_zone["status"],
-
         "fusion_score": total,
         "grade": grade,
-
         "components": components,
         "weights": dict(WEIGHTS),
-
         "h4_trend": h4_trend,
         "h1_trend": h1_trend,
-
         "liquidity_confirmed": liquidity_event is not None,
-
+        "liquidity_confirmation_timestamp": (
+            liquidity_event.get("confirmation_timestamp")
+            if liquidity_event is not None
+            else None
+        ),
         "structure_confirmation": structure_event,
-
-        "hard_filters_passed": len(
-            [
-                reason for reason in reasons
-                if reason != "SCORE_BELOW_THRESHOLD"
-            ]
-        ) == 0,
-
+        "hard_filters_passed": not any(
+            reason != "SCORE_BELOW_THRESHOLD"
+            for reason in reasons
+        ),
         "status": (
             "QUALIFIED_CANDIDATE"
             if qualified
             else "REJECTED"
         ),
-
         "entry_ready": False,
-
         "reasons": reasons,
-
         "score_is_probability": False,
     }
 
@@ -683,11 +677,6 @@ def evaluate_zones(
     *,
     minimum_score=MINIMUM_SCORE,
 ):
-    """
-    Evaluate multiple zones.
-
-    Returns candidates sorted by score.
-    """
 
     if not isinstance(zones, Iterable) or isinstance(
         zones, (str, bytes, Mapping)
@@ -697,14 +686,13 @@ def evaluate_zones(
     results = []
 
     for zone in zones:
-
-        result = evaluate_signal(
-            zone,
-            context,
-            minimum_score=minimum_score,
+        results.append(
+            evaluate_signal(
+                zone,
+                context,
+                minimum_score=minimum_score,
+            )
         )
-
-        results.append(result)
 
     results.sort(
         key=lambda item: item["fusion_score"],
