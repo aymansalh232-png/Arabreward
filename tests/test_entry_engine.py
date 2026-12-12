@@ -48,24 +48,36 @@ def valid_zone():
 
 def valid_m5():
     return [
-        candle("2026-01-05T10:00:00", 1.1005, 1.1009, 1.1002, 1.1006),
-        candle("2026-01-05T10:05:00", 1.1008, 1.1013, 1.1000, 1.1012),
+        candle(
+            "2026-01-05T10:00:00",
+            1.1005, 1.1009, 1.1002, 1.1006
+        ),
+        candle(
+            "2026-01-05T10:05:00",
+            1.1008, 1.1013, 1.1000, 1.1012
+        ),
         candle(
             "2026-01-05T10:10:00",
-            1.1011,
-            1.1015,
-            1.1010,
-            1.1014,
-            "BOS_BULL",
+            1.1011, 1.1015, 1.1011, 1.1014,
+            "BOS_BULL"
         ),
-        candle("2026-01-05T10:15:00", 1.1013, 1.1015, 1.1012, 1.1014),
+        candle(
+            "2026-01-05T10:15:00",
+            1.1013, 1.1015, 1.1012, 1.1014
+        ),
     ]
 
 
 def valid_m1():
     return [
-        candle("2026-01-05T10:20:00", 1.10100, 1.10104, 1.10098, 1.10102),
-        candle("2026-01-05T10:21:00", 1.10102, 1.10107, 1.10100, 1.10105),
+        candle(
+            "2026-01-05T10:20:00",
+            1.10100, 1.10104, 1.10098, 1.10102
+        ),
+        candle(
+            "2026-01-05T10:21:00",
+            1.10102, 1.10107, 1.10100, 1.10105
+        ),
     ]
 
 
@@ -78,7 +90,9 @@ def run_valid(**overrides):
         "evaluation_timestamp": ts("2026-01-05T10:23:00"),
         "atr_m1": 0.0002,
     }
+
     args.update(overrides)
+
     return evaluate_entry(**args)
 
 
@@ -96,8 +110,15 @@ class TestEntryEngine(unittest.TestCase):
     def test_target_is_two_to_one(self):
         result = run_valid()
 
-        risk = result["entry_price"] - result["invalidation_price"]
-        reward = result["target_price"] - result["entry_price"]
+        risk = (
+            result["entry_price"]
+            - result["invalidation_price"]
+        )
+
+        reward = (
+            result["target_price"]
+            - result["entry_price"]
+        )
 
         self.assertAlmostEqual(reward / risk, 2.0)
 
@@ -138,6 +159,7 @@ class TestEntryEngine(unittest.TestCase):
 
     def test_no_rejection_returns_wait(self):
         candles = valid_m5()
+
         candles[1] = candle(
             "2026-01-05T10:05:00",
             1.1008,
@@ -156,7 +178,6 @@ class TestEntryEngine(unittest.TestCase):
 
     def test_missing_post_rejection_structure_returns_wait(self):
         candles = valid_m5()
-
         candles[2].pop("structure_event", None)
 
         result = run_valid(m5_candles=candles)
@@ -174,6 +195,10 @@ class TestEntryEngine(unittest.TestCase):
         result = run_valid(m5_candles=candles)
 
         self.assertEqual(result["status"], "WAIT")
+        self.assertEqual(
+            result["reason"],
+            "MISSING_POST_REJECTION_M5_STRUCTURE",
+        )
 
     def test_m1_without_break_returns_wait(self):
         candles = valid_m1()
@@ -215,7 +240,9 @@ class TestEntryEngine(unittest.TestCase):
 
     def test_naive_timestamp_rejected(self):
         candles = valid_m1()
-        candles[-1]["timestamp_utc"] = datetime(2026, 1, 5, 10, 21)
+        candles[-1]["timestamp_utc"] = datetime(
+            2026, 1, 5, 10, 21
+        )
 
         with self.assertRaises(ValueError):
             run_valid(m1_candles=candles)
@@ -263,8 +290,14 @@ class TestEntryEngine(unittest.TestCase):
 
     def test_m1_data_must_not_be_stale(self):
         candles = [
-            candle("2026-01-05T10:17:00", 1.1010, 1.1011, 1.1009, 1.1010),
-            candle("2026-01-05T10:18:00", 1.1010, 1.1011, 1.1009, 1.1010),
+            candle(
+                "2026-01-05T10:17:00",
+                1.1010, 1.1011, 1.1009, 1.1010
+            ),
+            candle(
+                "2026-01-05T10:18:00",
+                1.1010, 1.1011, 1.1009, 1.1010
+            ),
         ]
 
         with self.assertRaises(ValueError):
