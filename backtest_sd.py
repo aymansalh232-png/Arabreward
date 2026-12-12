@@ -1,4 +1,4 @@
-"""backtest_sd.py - Mean Reversion Backtest (EURUSD M5 + H1 filter)."""
+"""backtest_sd.py - Mean Reversion v4 backtest."""
 from __future__ import annotations
 
 import argparse
@@ -8,9 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from sd_zones import (
-    load_candles_csv, prepare_timeframe_with_indicators, PIP_SIZE,
-)
+from sd_zones import load_candles_csv, prepare_timeframe_with_indicators, PIP_SIZE
 from entry_engine_sd import check_entry
 
 
@@ -21,7 +19,6 @@ MIN_LOT = 0.01
 MAX_LOT = 0.10
 MAX_TRADES_PER_DAY = 2
 COMMISSION_PER_LOT = 6.0
-MAX_OPEN = 1
 
 
 class Position:
@@ -44,17 +41,14 @@ def calc_pnl(side, entry, exit_price, lot):
 
 
 def calc_lot(entry, sl, spread, slippage):
-    risk_price = abs(entry - sl)
-    if risk_price <= 0:
-        return 0.0
-    risk_pips = risk_price / PIP_SIZE + spread + slippage
-    if risk_pips > 60:
-        return 0.0
+    risk = abs(entry - sl)
+    if risk <= 0: return 0.0
+    risk_pips = risk / PIP_SIZE + spread + slippage
+    if risk_pips > 60: return 0.0
     rpl = risk_pips * 10.0
     lot = MAX_RISK_USD / rpl
     lot = int(lot * 100) / 100.0
-    if lot < MIN_LOT:
-        return 0.0
+    if lot < MIN_LOT: return 0.0
     return min(lot, MAX_LOT)
 
 
@@ -73,22 +67,14 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     prepare_timeframe_with_indicators(m5_rows)
     prepare_timeframe_with_indicators(h1_rows)
 
-    h1_epochs = []
-    for r in h1_rows:
-        h1_epochs.append(int(datetime.fromisoformat(
-            r["timestamp_utc"].replace("Z", "+00:00")).timestamp()) + 3600)
-
-    m1_epochs = []
-    for r in m1_rows:
-        m1_epochs.append(int(datetime.fromisoformat(
-            r["timestamp_utc"].replace("Z", "+00:00")).timestamp()) + 60)
+    h1_epochs = [int(datetime.fromisoformat(r["timestamp_utc"].replace("Z", "+00:00")).timestamp()) + 3600 for r in h1_rows]
+    m1_epochs = [int(datetime.fromisoformat(r["timestamp_utc"].replace("Z", "+00:00")).timestamp()) + 60 for r in m1_rows]
 
     balance = 100.0
     peak = 100.0
     max_dd = 0.0
     open_pos = None
     trades_today = defaultdict(int)
-    daily_pnl = defaultdict(float)
 
     stats = {
         "total": {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0},
@@ -97,12 +83,11 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
         "month": defaultdict(lambda: {"n": 0, "w": 0, "pnl": 0.0, "gp": 0.0, "gl": 0.0}),
         "exit_reason": defaultdict(int),
     }
+    counters = {}
 
     for i, m5_row in enumerate(m5_rows):
-        if i % 10000 == 0 and i > 0:
+        if i % 20000 == 0 and i > 0:
             print(f"  ... candle {i}/{len(m5_rows)} ...")
-        if i < 250:
-            continue
         if m5_row.get("ema_200") is None or m5_row.get("atr_14") is None:
             continue
 
@@ -114,13 +99,10 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
         close = m5_row["close"]
 
         if balance < 20.0:
-            print("  Balance too low, stopping.")
             break
 
-        # --- manage open position via M1 ---
         if open_pos is not None:
-            m5_start = epoch - 300
-            i_s = bisect_left(m1_epochs, m5_start)
+            i_s = bisect_left(m1_epochs, epoch - 300)
             i_e = bisect_right(m1_epochs, epoch)
             for k in range(i_s, i_e):
                 m1r = m1_rows[k]
@@ -142,79 +124,49 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
                         open_pos.exit_price = open_pos.tp - spread
                         open_pos.exit_reason = "TAKE_PROFIT"
                         break
-
-            if not open_pos.exit_reason and hour >= 17:
+            if not open_pos.exit_reason and hour >= 18:
                 open_pos.exit_price = close
                 open_pos.exit_reason = "TIME_EXIT"
 
             if open_pos.exit_reason:
-                pnl = calc_pnl(open_pos.side, open_pos.entry,
-                               open_pos.exit_price, open_pos.lot)
+                pnl = calc_pnl(open_pos.side, open_pos.entry, open_pos.exit_price, open_pos.lot)
                 balance += pnl
-                daily_pnl[day] += pnl
                 is_win = pnl > 0
-                for key, val in [("side", open_pos.side),
-                                 ("session", get_session(hour)),
-                                 ("month", month)]:
+                for key, val in [("side", open_pos.side), ("session", get_session(hour)), ("month", month)]:
                     d = stats[key][val]
                     d["n"] += 1
-                    if is_win:
-                        d["w"] += 1
-                        d["gp"] += pnl
-                    else:
-                        d["gl"] += abs(pnl)
+                    if is_win: d["w"] += 1; d["gp"] += pnl
+                    else: d["gl"] += abs(pnl)
                     d["pnl"] += pnl
                 stats["exit_reason"][open_pos.exit_reason] += 1
                 stats["total"]["n"] += 1
-                if is_win:
-                    stats["total"]["w"] += 1
-                    stats["total"]["gp"] += pnl
-                else:
-                    stats["total"]["gl"] += abs(pnl)
+                if is_win: stats["total"]["w"] += 1; stats["total"]["gp"] += pnl
+                else: stats["total"]["gl"] += abs(pnl)
                 stats["total"]["pnl"] += pnl
                 open_pos = None
 
-        if balance > peak:
-            peak = balance
+        if balance > peak: peak = balance
         dd = peak - balance
-        if dd > max_dd:
-            max_dd = dd
+        if dd > max_dd: max_dd = dd
 
-        # --- entry logic ---
-        if open_pos is not None:
-            continue
-        if trades_today[day] >= MAX_TRADES_PER_DAY:
-            continue
-        if daily_pnl[day] <= -MAX_RISK_USD * 2:
-            continue
+        if open_pos is not None: continue
+        if trades_today[day] >= MAX_TRADES_PER_DAY: continue
 
         h1_idx = bisect_right(h1_epochs, epoch) - 1
-        if h1_idx < 0:
-            continue
-        h1_ema = h1_rows[h1_idx].get("ema_200")
-        if h1_ema is None:
-            continue
+        if h1_idx < 0: continue
 
         sig = check_entry(
-            m5_row=m5_row, prev_m5_row=m5_rows[i - 1],
-            h1_ema200=h1_ema, current_hour=hour,
+            m5_row=m5_row, h1_row=h1_rows[h1_idx],
+            current_hour=hour, counters=counters,
         )
         if sig is None:
             continue
 
         lot = calc_lot(sig["entry"], sig["sl"], SPREAD_PIPS, SLIPPAGE_PIPS)
-        if lot <= 0:
-            continue
+        if lot <= 0: continue
 
-        if sig["signal"] == "BUY":
-            entry_adj = sig["entry"] + spread + slippage
-        else:
-            entry_adj = sig["entry"] - slippage
-
-        open_pos = Position(
-            sig["signal"], entry_adj, sig["sl"], sig["tp"],
-            m5_row["timestamp_utc"], lot,
-        )
+        entry_adj = sig["entry"] + spread + slippage if sig["signal"] == "BUY" else sig["entry"] - slippage
+        open_pos = Position(sig["signal"], entry_adj, sig["sl"], sig["tp"], m5_row["timestamp_utc"], lot)
         trades_today[day] += 1
 
     n = stats["total"]["n"]
@@ -223,12 +175,11 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     pf = (stats["total"]["gp"] / stats["total"]["gl"]) if stats["total"]["gl"] > 0 else float("inf")
 
     print("\n" + "=" * 75)
-    print("MEAN REVERSION SCALPING (3 Indicators) - BACKTEST RESULTS")
+    print("MEAN REVERSION v4 (FIXED) - RESULTS")
     print("=" * 75)
     print(f"  Trades: {n}   wins: {w}   losses: {n - w}")
     print(f"  Win rate: {wr:.2f}%")
-    print(f"  Net profit: ${stats['total']['pnl']:.2f}   "
-          f"GP: ${stats['total']['gp']:.2f}   GL: ${stats['total']['gl']:.2f}")
+    print(f"  Net profit: ${stats['total']['pnl']:.2f}   GP: ${stats['total']['gp']:.2f}   GL: ${stats['total']['gl']:.2f}")
     print(f"  Profit factor: {pf:.4f}")
     print(f"  Balance: $100.00 -> ${balance:.2f} ({(balance - 100):+.2f}%)")
     print(f"  Max drawdown: ${max_dd:.2f}")
@@ -249,6 +200,10 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
     for r, c in stats["exit_reason"].items():
         print(f"    {r:20s} n={c}")
 
+    print("\n  Rejection counters (why signals were blocked):")
+    for k, v in sorted(counters.items(), key=lambda x: -x[1]):
+        print(f"    {k:30s} {v}")
+
     print("\n  By month:")
     for m, d in sorted(stats["month"].items()):
         ww = (d["w"] / d["n"] * 100) if d["n"] > 0 else 0
@@ -259,7 +214,7 @@ def run_backtest(m5_rows, h1_rows, m1_rows):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default="data/raw")
-    parser.add_argument("--models", default="")  # accepted for compatibility
+    parser.add_argument("--models", default="")
     parser.add_argument("--spread", type=float, default=SPREAD_PIPS)
     parser.add_argument("--slippage", type=float, default=SLIPPAGE_PIPS)
     args = parser.parse_args()
@@ -270,7 +225,6 @@ def main():
     h1_rows = load_candles_csv(data_path / "EURUSD_H1.csv.gz", "H1")
     m1_rows = load_candles_csv(data_path / "EURUSD_M1.csv.gz", "M1")
     print(f"  M5: {len(m5_rows)}, H1: {len(h1_rows)}, M1: {len(m1_rows)}")
-
     run_backtest(m5_rows, h1_rows, m1_rows)
     return 0
 
