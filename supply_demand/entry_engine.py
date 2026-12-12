@@ -1,6 +1,6 @@
 """
 AYMAN ENTRY ENGINE
-Version 1.1
+Version 1.2
 
 Purpose:
 - Convert qualified Signal Fusion candidates into entry candidates.
@@ -112,9 +112,7 @@ def _validate_candle(candle, timeframe_seconds):
         else 0.0
     )
 
-    # IMPORTANT:
     # Preserve market structure metadata.
-    # Otherwise BOS/CHOCH information is lost.
     if "structure_event" in candle:
         event = candle["structure_event"]
 
@@ -240,7 +238,6 @@ def _find_rejection(candles, direction, zone_low, zone_high, config):
 
 def _validate_structure(candle, direction):
     event = candle.get("structure_event", "")
-
     return event in VALID_STRUCTURE[direction]
 
 
@@ -253,13 +250,12 @@ def _validate_m1_trigger(
     previous = candles[-2]
     current = candles[-1]
 
-    if current["body_ratio"] < minimum_body_ratio:
-        return False, "WEAK_M1_BODY"
-
+    # 1. Check candle direction first.
     if direction == "BULLISH":
         if current["close"] <= current["open"]:
             return False, "M1_NOT_BULLISH"
 
+        # 2. Check structural price break.
         if (
             require_m1_break
             and current["close"] <= previous["high"]
@@ -270,11 +266,16 @@ def _validate_m1_trigger(
         if current["close"] >= current["open"]:
             return False, "M1_NOT_BEARISH"
 
+        # 2. Check structural price break.
         if (
             require_m1_break
             and current["close"] >= previous["low"]
         ):
             return False, "M1_BREAK_NOT_CONFIRMED"
+
+    # 3. Check candle strength after direction and break.
+    if current["body_ratio"] < minimum_body_ratio:
+        return False, "WEAK_M1_BODY"
 
     return True, None
 
@@ -394,7 +395,7 @@ def evaluate_entry(
         minimum=2,
     )
 
-    # No future candles.
+    # Reject future candles.
     if m5[-1]["close_timestamp"] > evaluation_time:
         raise ValueError("Future M5 candle")
 
@@ -436,7 +437,7 @@ def evaluate_entry(
             direction,
         )
 
-    # Step 3: M1 trigger must occur after M5 confirmation.
+    # Step 3: M1 trigger must follow M5 confirmation.
     if confirmation["close_timestamp"] > m1[-1]["close_timestamp"]:
         return _wait(
             "M1_TRIGGER_PRECEDES_M5_CONFIRMATION",
@@ -544,4 +545,4 @@ def evaluate_entry(
         ),
 
         "reasons": [],
-}
+    }
