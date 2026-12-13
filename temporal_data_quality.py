@@ -54,11 +54,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def classify_gap(
-    previous: datetime,
-    current: datetime,
-    elapsed_seconds: int,
-) -> str:
+def classify_gap(previous, current, elapsed_seconds):
 
     if elapsed_seconds >= 12 * 3600:
 
@@ -81,10 +77,7 @@ def classify_gap(
     return "intraday_unclassified"
 
 
-def analyze_timestamps(
-    timestamps: list[datetime],
-    interval_seconds: int,
-) -> dict:
+def analyze_timestamps(timestamps, interval_seconds):
 
     if interval_seconds <= 0:
         raise ValueError(
@@ -97,7 +90,6 @@ def analyze_timestamps(
         )
 
     events = []
-
     segment_count = 1
 
     weekday_counts = Counter()
@@ -206,7 +198,7 @@ def analyze_timestamps(
 
         "candles": len(timestamps),
 
-        "gap_events": len(events),
+        "gap_event_count": len(events),
 
         "contiguous_segments": segment_count,
 
@@ -233,7 +225,7 @@ def analyze_timestamps(
     }
 
 
-def load_timestamps(path: Path) -> list[datetime]:
+def load_timestamps(path):
 
     timestamps = []
 
@@ -273,13 +265,9 @@ def load_timestamps(path: Path) -> list[datetime]:
     return timestamps
 
 
-def run_quality_audit(
-    data_dir: Path,
-    report_path: Path,
-) -> dict:
+def run_quality_audit(data_dir, report_path):
 
     before_hashes = {}
-
     timeframe_reports = {}
 
     for timeframe, interval in TIMEFRAMES.items():
@@ -313,16 +301,11 @@ def run_quality_audit(
         }
 
     after_hashes = {
-
         name: sha256_file(data_dir / name)
-
         for name in before_hashes
-
     }
 
-    unchanged = (
-        before_hashes == after_hashes
-    )
+    unchanged = before_hashes == after_hashes
 
     if not unchanged:
         raise RuntimeError(
@@ -354,8 +337,7 @@ def run_quality_audit(
                 "Backtest windows and trade paths must "
                 "remain inside one contiguous segment. "
                 "This report alone does not prevent "
-                "lookahead. Candle closure and decision "
-                "timing must be enforced separately."
+                "lookahead."
             ),
 
         },
@@ -370,10 +352,7 @@ def run_quality_audit(
     )
 
     report_path.write_text(
-        json.dumps(
-            report,
-            indent=2,
-        ),
+        json.dumps(report, indent=2),
         encoding="utf-8",
     )
 
@@ -401,9 +380,7 @@ def main():
         Path(args.report),
     )
 
-    print(
-        "AYMAN TEMPORAL DATA QUALITY"
-    )
+    print("AYMAN TEMPORAL DATA QUALITY")
 
     print(
         "Source files unchanged:",
@@ -415,20 +392,17 @@ def main():
         print(
             f"{timeframe}: "
             f"candles={item['candles']} "
-            f"gaps={item['gap_events']} "
+            f"gaps={item['gap_event_count']} "
             f"segments={item['contiguous_segments']} "
             f"non_aligned={item['non_aligned_gap_events']}"
         )
 
         print(
-            "  classifications:",
+            "Classifications:",
             item["classification_counts"],
         )
 
-    print(
-        "Report:",
-        args.report,
-    )
+    print("Report:", args.report)
 
 
 if __name__ == "__main__":
