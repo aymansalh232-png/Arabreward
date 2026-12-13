@@ -1,0 +1,49 @@
+name: AYMAN EURUSD Session Gap Analysis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download historical data
+        uses: actions/download-artifact@v4
+        with:
+          name: AYMAN-EURUSD-HISTORICAL-7
+          path: data
+          run-id: 48975499025
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify data
+        run: |
+          test -f data/raw/EURUSD_M1.csv.gz
+          test -f data/raw/EURUSD_M5.csv.gz
+          test -f data/raw/EURUSD_M15.csv.gz
+          test -f data/raw/EURUSD_H1.csv.gz
+          test -f data/raw/EURUSD_H4.csv.gz
+
+      - name: Run session gap analysis
+        run: |
+          python session_gap_analysis.py \
+            --data-dir data/raw \
+            --report data/reports/session_gap_analysis.json
+
+      - name: Upload analysis report
+        uses: actions/upload-artifact@v4
+        with:
+          name: AYMAN-EURUSD-SESSION-GAP-ANALYSIS
+          path: data/reports/session_gap_analysis.json
