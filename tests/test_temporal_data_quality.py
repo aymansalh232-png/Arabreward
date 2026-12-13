@@ -32,7 +32,12 @@ class TestTemporalDataQuality(unittest.TestCase):
         )
 
         self.assertEqual(
-            result["gap_events"],
+            result["gap_event_count"],
+            0,
+        )
+
+        self.assertEqual(
+            len(result["gap_events"]),
             0,
         )
 
@@ -52,7 +57,12 @@ class TestTemporalDataQuality(unittest.TestCase):
         )
 
         self.assertEqual(
-            result["gap_events"],
+            result["gap_event_count"],
+            1,
+        )
+
+        self.assertEqual(
+            len(result["gap_events"]),
             1,
         )
 
@@ -228,22 +238,16 @@ class TestTemporalDataQuality(unittest.TestCase):
 
                 writer = csv.writer(stream)
 
-                writer.writerow([
-                    "timestamp_utc"
-                ])
+                writer.writerow(["timestamp_utc"])
 
                 writer.writerow([
                     "2025-01-06T10:00:00Z"
                 ])
 
             before = sha256_file(path)
-
             after = sha256_file(path)
 
-            self.assertEqual(
-                before,
-                after,
-            )
+            self.assertEqual(before, after)
 
 
 if __name__ == "__main__":
