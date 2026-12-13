@@ -1,0 +1,33 @@
+name: AYMAN Risk Manager Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "risk_manager.py"
+      - "tests/test_risk_manager.py"
+      - ".github/workflows/test_risk_manager.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  risk-manager-tests:
+    name: Test Risk Manager
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Risk Manager Tests
+        run: |
+          python -m unittest tests.test_risk_manager -v
