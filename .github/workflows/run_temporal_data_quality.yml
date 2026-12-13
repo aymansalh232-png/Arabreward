@@ -1,0 +1,53 @@
+name: AYMAN EURUSD Temporal Data Quality
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  temporal-quality:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download historical data artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AYMAN-EURUSD-HISTORICAL-7
+          path: data
+          run-id: 48975499025
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify source files
+        run: |
+          test -f data/raw/EURUSD_M1.csv.gz
+          test -f data/raw/EURUSD_M5.csv.gz
+          test -f data/raw/EURUSD_M15.csv.gz
+          test -f data/raw/EURUSD_H1.csv.gz
+          test -f data/raw/EURUSD_H4.csv.gz
+
+      - name: Run temporal quality tests
+        run: |
+          python -m unittest tests.test_temporal_data_quality -v
+
+      - name: Run temporal data quality audit
+        run: |
+          python temporal_data_quality.py \
+            --data-dir data/raw \
+            --report data/reports/temporal_data_quality.json
+
+      - name: Upload temporal quality report
+        uses: actions/upload-artifact@v4
+        with:
+          name: AYMAN-EURUSD-TEMPORAL-DATA-QUALITY
+          path: data/reports/temporal_data_quality.json
